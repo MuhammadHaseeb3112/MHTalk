@@ -119,13 +119,3 @@ edumind.publicvm.com, www.edumind.publicvm.com {
 	}
 	reverse_proxy edumind-web:80
 }
-
-
-edumind.publicvm.com, www.edumind.publicvm.com {
-    encode zstd gzip
-    header {
-        Strict-Transport-Security "max-age=31536000"
-        -Server
-    }
-    reverse_proxy edumind-web:80
-}
