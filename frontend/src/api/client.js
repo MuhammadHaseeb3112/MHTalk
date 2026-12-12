@@ -5,35 +5,74 @@ import axios from "axios";
  *
  * - Base URL defaults to the Vite proxy (`/api/`); set VITE_API_URL to call a
  *   backend on another origin (for example http://localhost:8001/api/).
- * - Attaches the JWT access token to every request.
- * - On a 401 it refreshes the access token once (sharing a single refresh
- *   request between concurrent calls) and retries the original request.
- *   If refreshing fails the session is cleared and listeners are notified.
+ * - Session security: the refresh token lives only in an HttpOnly cookie that
+ *   JavaScript can never read; the short-lived access token is kept in memory
+ *   (never in localStorage), so an XSS bug cannot steal a long-lived token.
+ * - The access token is refreshed silently a minute before it expires, and on
+ *   a 401 (once, sharing a single refresh between concurrent calls and between
+ *   open tabs). If refreshing fails the session is cleared and listeners are
+ *   notified.
  */
 
-const ACCESS_KEY = "access_token";
-const REFRESH_KEY = "refresh_token";
-
 export const API_BASE = import.meta.env.VITE_API_URL || "/api/";
+const REFRESH_URL = `${API_BASE.replace(/\/$/, "")}/accounts/token/refresh/`;
+// Saved by app versions before 1.41; moved into the HttpOnly cookie once.
+const LEGACY_KEYS = ["access_token", "refresh_token"];
+
+let accessToken = "";
+let refreshTimer = null;
+
+function legacyRefreshToken() {
+  try {
+    return localStorage.getItem("refresh_token") || "";
+  } catch {
+    return "";
+  }
+}
+
+function forgetLegacyTokens() {
+  try {
+    LEGACY_KEYS.forEach((key) => localStorage.removeItem(key));
+  } catch {
+    /* storage unavailable */
+  }
+}
+
+/** Seconds until a JWT expires (0 when unknown/expired). */
+function secondsLeft(token) {
+  try {
+    const payload = JSON.parse(atob(token.split(".")[1].replace(/-/g, "+").replace(/_/g, "/")));
+    return Math.max(0, payload.exp - Date.now() / 1000);
+  } catch {
+    return 0;
+  }
+}
+
+function scheduleSilentRefresh() {
+  window.clearTimeout(refreshTimer);
+  if (!accessToken) return;
+  const wait = Math.max(5, secondsLeft(accessToken) - 60) * 1000;
+  refreshTimer = window.setTimeout(() => {
+    refreshAccessToken().catch(() => {
+      /* the next API call or socket reconnect handles an expired session */
+    });
+  }, wait);
+}
 
 export const tokens = {
   get access() {
-    try { return localStorage.getItem(ACCESS_KEY) || ""; } catch { return ""; }
+    return accessToken;
   },
-  get refresh() {
-    try { return localStorage.getItem(REFRESH_KEY) || ""; } catch { return ""; }
-  },
-  set({ access, refresh }) {
-    try {
-      if (access) localStorage.setItem(ACCESS_KEY, access);
-      if (refresh) localStorage.setItem(REFRESH_KEY, refresh);
-    } catch { /* storage unavailable (private mode) */ }
+  set({ access }) {
+    if (!access) return;
+    accessToken = access;
+    forgetLegacyTokens();
+    scheduleSilentRefresh();
   },
   clear() {
-    try {
-      localStorage.removeItem(ACCESS_KEY);
-      localStorage.removeItem(REFRESH_KEY);
-    } catch { /* storage unavailable */ }
+    accessToken = "";
+    window.clearTimeout(refreshTimer);
+    forgetLegacyTokens();
   },
 };
 
@@ -44,7 +83,8 @@ export function onSessionExpired(listener) {
   return () => sessionListeners.delete(listener);
 }
 
-const api = axios.create({ baseURL: API_BASE });
+// withCredentials: send the refresh cookie when the API is on another origin.
+const api = axios.create({ baseURL: API_BASE, withCredentials: true });
 
 api.interceptors.request.use((config) => {
   const access = tokens.access;
@@ -52,23 +92,49 @@ api.interceptors.request.use((config) => {
   return config;
 });
 
+function postRefresh() {
+  // Only an app from before 1.41 still has a refresh token in localStorage:
+  // send it once so the server moves the session into the cookie.
+  const legacy = legacyRefreshToken();
+  return axios.post(REFRESH_URL, legacy ? { refresh: legacy } : {}, { withCredentials: true });
+}
+
+/** Run fn while holding a cross-tab lock, so two tabs never rotate the same cookie at once. */
+function withRefreshLock(fn) {
+  if (typeof navigator !== "undefined" && navigator.locks?.request) {
+    return navigator.locks.request("mhtalk-token-refresh", fn);
+  }
+  return fn();
+}
+
 let refreshPromise = null;
 
-/** Refresh the access token. Concurrent callers share one network request. */
+/** Get a new access token from the refresh cookie. Concurrent callers share one request. */
 export function refreshAccessToken() {
-  if (!tokens.refresh) return Promise.reject(new Error("No refresh token"));
   if (!refreshPromise) {
-    refreshPromise = axios
-      .post(`${API_BASE.replace(/\/$/, "")}/accounts/token/refresh/`, { refresh: tokens.refresh })
-      .then((response) => {
-        tokens.set({ access: response.data.access, refresh: response.data.refresh });
-        return response.data.access;
-      })
-      .finally(() => {
-        refreshPromise = null;
-      });
+    refreshPromise = withRefreshLock(async () => {
+      let response;
+      try {
+        response = await postRefresh();
+      } catch (error) {
+        // Another tab may have rotated the cookie a moment earlier (browsers
+        // without navigator.locks): try once more with the new cookie.
+        if (error?.response?.status !== 401) throw error;
+        await new Promise((resolve) => window.setTimeout(resolve, 400));
+        response = await postRefresh();
+      }
+      tokens.set({ access: response.data.access });
+      return response.data.access;
+    }).finally(() => {
+      refreshPromise = null;
+    });
   }
   return refreshPromise;
+}
+
+/** Sign out on the server: revokes the refresh cookie's token and deletes the cookie. */
+export function serverLogout() {
+  return axios.post(`${API_BASE.replace(/\/$/, "")}/accounts/logout/`, {}, { withCredentials: true });
 }
 
 api.interceptors.response.use(
@@ -76,8 +142,8 @@ api.interceptors.response.use(
   async (error) => {
     const original = error.config || {};
     const status = error.response?.status;
-    const isAuthCall = /accounts\/(login|register|token\/refresh)\//.test(original.url || "");
-    if (status === 401 && !original._retried && !isAuthCall && tokens.refresh) {
+    const isAuthCall = /accounts\/(login|register|logout|token\/refresh)\//.test(original.url || "");
+    if (status === 401 && !original._retried && !isAuthCall) {
       original._retried = true;
       try {
         const access = await refreshAccessToken();
@@ -87,9 +153,6 @@ api.interceptors.response.use(
         tokens.clear();
         sessionListeners.forEach((listener) => listener());
       }
-    } else if (status === 401 && !isAuthCall) {
-      tokens.clear();
-      sessionListeners.forEach((listener) => listener());
     }
     return Promise.reject(error);
   },

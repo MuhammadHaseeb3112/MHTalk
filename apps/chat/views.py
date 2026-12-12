@@ -35,7 +35,13 @@ from apps.accounts.privacy import (
     viewer_from_context,
 )
 from .group_events import GROUP_EVENT_PREFIX
-from .permissions import can_add_members, can_edit_group_info, send_message_error
+from .permissions import (
+    can_add_members,
+    can_edit_group_info,
+    require_message_member,
+    require_room_member,
+    send_message_error,
+)
 
 from drf_spectacular.utils import (
     extend_schema,
@@ -179,6 +185,7 @@ class MessageInfoAPIView(APIView):
     permission_classes = [IsAuthenticated]
 
     def get(self, request, message_id):
+        require_message_member(request.user, message_id)
         message = get_object_or_404(
             Message.objects.select_related("sender", "room"),
             pk=message_id,
@@ -277,6 +284,7 @@ class ChatRoomInfoAPIView(APIView):
     permission_classes = [IsAuthenticated]
 
     def get_room(self, request, pk):
+        require_room_member(request.user, pk)
         return get_object_or_404(
             ChatRoom.objects.select_related("created_by").prefetch_related("participants__user__profile"),
             pk=pk,
@@ -521,6 +529,10 @@ class ChatRoomDetailAPIView(generics.RetrieveAPIView):
             .distinct()
         )
 
+    def get_object(self):
+        require_room_member(self.request.user, self.kwargs.get("pk"))
+        return super().get_object()
+
     def get_serializer_context(self):
         context = super().get_serializer_context()
         pk = self.kwargs.get("pk")
@@ -585,13 +597,12 @@ class MessageListAPIView(generics.ListAPIView):
 
     def list(self, request, *args, **kwargs):
         """
-        Without parameters the full history is returned (original contract).
-
-        Optional windowing for long conversations:
+        Windowed (never the whole history in one response):
         ``?limit=50`` returns the newest 50 messages,
         ``?before=<message_id>&limit=50`` returns the 50 messages older than
         that message. Results are always ordered oldest -> newest.
         """
+        require_room_member(request.user, self.kwargs["room_id"])
         queryset = self.get_queryset()
         limit = request.query_params.get("limit")
         before = request.query_params.get("before")
@@ -602,12 +613,10 @@ class MessageListAPIView(generics.ListAPIView):
                     Q(created_at__lt=anchor["created_at"])
                     | Q(created_at=anchor["created_at"], id__lt=anchor["id"])
                 )
-        if limit and str(limit).isdigit():
-            size = max(1, min(200, int(limit)))
-            newest = list(with_message_relations(queryset.order_by("-created_at", "-id")[:size]))
-            messages = list(reversed(newest))
-        else:
-            messages = list(with_message_relations(queryset))
+        # Always bounded: ?limit= (1-200), default and maximum 200 per request.
+        size = max(1, min(200, int(limit))) if limit and str(limit).isdigit() else 200
+        newest = list(with_message_relations(queryset.order_by("-created_at", "-id")[:size]))
+        messages = list(reversed(newest))
         ids = [message.id for message in messages]
         context = self.get_serializer_context()
         context["starred_ids"] = starred_ids_for(request.user, ids)
@@ -653,20 +662,7 @@ class SearchMessagesAPIView(APIView):
                 status=400,
             )
 
-        room = get_object_or_404(
-            ChatRoom,
-            pk=room_id,
-        )
-
-        if not room.participants.filter(
-            user=request.user,
-        ).exists():
-            return Response(
-                {
-                    "detail": "You are not a participant."
-                },
-                status=403,
-            )
+        room = require_room_member(request.user, room_id).room
 
 
         messages = (
@@ -708,6 +704,18 @@ class SearchMessagesAPIView(APIView):
 
         return Response(serializer.data)
     
+
+def guard_body_ids(request, room_key="room", message_key="message"):
+    """
+    404/403 for a room or message id sent in the request body, before any
+    serializer runs (missing ids are left to the serializer's 400).
+    """
+    data = request.data
+    if message_key and data.get(message_key) not in (None, ""):
+        require_message_member(request.user, data.get(message_key))
+    if room_key and data.get(room_key) not in (None, ""):
+        require_room_member(request.user, data.get(room_key))
+
 
 def is_private_chat_blocked(
     room,
@@ -766,6 +774,7 @@ class SendMessageAPIView(generics.CreateAPIView):
         serializer.save()
 
     def create(self, request, *args, **kwargs):
+        guard_body_ids(request, message_key=None)
         """
         Return the newly created message.
         """
@@ -861,6 +870,7 @@ class UploadMessageAPIView(APIView):
         self,
         request,
     ):
+        guard_body_ids(request, message_key=None)
         serializer = UploadMessageSerializer(
             data=request.data,
             context={
@@ -953,6 +963,7 @@ class UploadVoiceAPIView(APIView):
         self,
         request,
     ):
+        guard_body_ids(request, message_key=None)
 
         room = get_object_or_404(
             ChatRoom,
@@ -1124,6 +1135,7 @@ class ForwardMessageAPIView(APIView):
         self,
         request,
     ):
+        guard_body_ids(request)
         serializer = ForwardMessageSerializer(
             data=request.data,
             context={
@@ -1199,6 +1211,7 @@ class ReactMessageAPIView(APIView):
         self,
         request,
     ):
+        guard_body_ids(request, room_key=None)
         # An empty emoji removes the user's reaction (WhatsApp "tap again to remove").
         if str(request.data.get("emoji", "")).strip() == "" and request.data.get("message"):
             message = get_object_or_404(
@@ -1257,6 +1270,7 @@ class PinMessageAPIView(APIView):
         self,
         request,
     ):
+        guard_body_ids(request, room_key=None)
         serializer = PinMessageSerializer(
             data=request.data,
             context={
@@ -1319,6 +1333,7 @@ class StarMessageAPIView(APIView):
         self,
         request,
     ):
+        guard_body_ids(request, room_key=None)
         serializer = StarMessageSerializer(
             data=request.data,
             context={
@@ -1448,6 +1463,7 @@ class MuteChatAPIView(APIView):
         self,
         request,
     ):
+        guard_body_ids(request, message_key=None)
         serializer = MuteChatSerializer(
             data=request.data,
             context={
@@ -1534,6 +1550,7 @@ class ArchiveChatAPIView(APIView):
         self,
         request,
     ):
+        guard_body_ids(request, message_key=None)
         # Bulk form: {"rooms": [1, 2, 3], "is_archived": true}
         if request.data.get("rooms") is not None:
             room_ids = parse_id_list(request.data.get("rooms"))
@@ -1821,6 +1838,10 @@ class UpdateMessageAPIView(generics.UpdateAPIView):
             is_deleted=False,
         )
 
+    def get_object(self):
+        require_message_member(self.request.user, self.kwargs.get("pk"))
+        return super().get_object()
+
     def perform_update(self, serializer):
         """
         Mark the message as edited.
@@ -1905,6 +1926,7 @@ class DeleteMessageAPIView(APIView):
 
 
     def delete(self, request, pk):
+        require_message_member(request.user, pk)
         with transaction.atomic():
             try:
                 message = Message.objects.select_for_update().exclude(
@@ -1963,6 +1985,7 @@ class DeleteForMeAPIView(APIView):
         self,
         request,
     ):
+        guard_body_ids(request, room_key=None)
         serializer = DeleteForMeSerializer(
             data=request.data,
             context={
@@ -1999,9 +2022,7 @@ class DeleteChatAPIView(APIView):
         tags=["Chat"],
     )
     def delete(self, request, pk):
-        room = get_object_or_404(
-            ChatRoom.objects.filter(participants__user=request.user, is_active=True), pk=pk
-        )
+        room = require_room_member(request.user, pk).room
         ChatClear.objects.update_or_create(
             room=room, user=request.user,
             defaults={"cleared_at": timezone.now(), "hide_from_list": True},
@@ -2021,9 +2042,7 @@ class ClearChatAPIView(APIView):
         tags=["Chat"],
     )
     def post(self, request, pk):
-        room = get_object_or_404(
-            ChatRoom.objects.filter(participants__user=request.user, is_active=True), pk=pk
-        )
+        room = require_room_member(request.user, pk).room
         ChatClear.objects.update_or_create(
             room=room,
             user=request.user,
@@ -2070,10 +2089,7 @@ class DeleteMessagesForEveryoneAPIView(APIView):
         if any(value <= 0 for value in ids) or len(set(ids)) != len(ids):
             return Response({"messages": "IDs must be unique positive integers."}, status=400)
 
-        room = get_object_or_404(
-            ChatRoom.objects.filter(participants__user=request.user, is_active=True),
-            pk=int(raw_room_id),
-        )
+        room = require_room_member(request.user, raw_room_id).room
         with transaction.atomic():
             messages = list(
                 Message.objects.select_for_update().filter(
@@ -2404,6 +2420,7 @@ class RemoveParticipantAPIView(APIView):
     )
 
     def delete(self, request, room_id, user_id):
+        require_room_member(request.user, room_id)
         if not Participant.objects.filter(
             room_id=room_id,
             user=request.user,
@@ -2511,6 +2528,7 @@ class LeaveGroupAPIView(APIView):
 
 
     def post(self, request, room_id):
+        require_room_member(request.user, room_id)
         try:
             participant = Participant.objects.get(
                 room_id=room_id,
@@ -2573,12 +2591,7 @@ class LeaveGroupAPIView(APIView):
 # ==========================================================
 
 def _get_membership(request, room_id):
-    return get_object_or_404(
-        Participant.objects.select_related("room"),
-        room_id=room_id,
-        user=request.user,
-        room__is_active=True,
-    )
+    return require_room_member(request.user, room_id)
 
 
 class PinChatAPIView(APIView):
@@ -2685,6 +2698,7 @@ class ParticipantAdminAPIView(APIView):
         tags=["Chat"],
     )
     def patch(self, request, room_id, user_id):
+        require_room_member(request.user, room_id)
         room = get_object_or_404(ChatRoom, pk=room_id, room_type=RoomType.GROUP, is_active=True)
         if not Participant.objects.filter(room=room, user=request.user, is_admin=True).exists():
             return Response({"detail": "Only group admins can change admins."}, status=status.HTTP_403_FORBIDDEN)

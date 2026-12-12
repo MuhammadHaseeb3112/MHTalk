@@ -203,8 +203,7 @@ class ChatRoomDetailAPIViewTest(APITestCase):
 
     def test_non_participant_cannot_view_room(self):
         """
-        Users outside the room should not
-        access the room details.
+        Users outside the room get 403 (the room exists, they are not in it).
         """
 
         self.client.force_authenticate(
@@ -215,7 +214,7 @@ class ChatRoomDetailAPIViewTest(APITestCase):
 
         self.assertEqual(
             response.status_code,
-            status.HTTP_404_NOT_FOUND,
+            status.HTTP_403_FORBIDDEN,
         )
 
     def test_unauthenticated_user_cannot_view_room(self):
@@ -397,8 +396,7 @@ class MessageListAPIViewTest(APITestCase):
 
     def test_non_participant_cannot_view_messages(self):
         """
-        Users outside the room should not
-        receive any messages.
+        Users outside the room get 403 and no messages.
         """
 
         self.client.force_authenticate(
@@ -409,13 +407,9 @@ class MessageListAPIViewTest(APITestCase):
 
         self.assertEqual(
             response.status_code,
-            status.HTTP_200_OK,
+            status.HTTP_403_FORBIDDEN,
         )
-
-        self.assertEqual(
-            len(response.data),
-            0,
-        )
+        self.assertNotIsInstance(response.data, list)
 
     def test_deleted_messages_are_returned_as_tombstones(self):
         """
@@ -474,10 +468,9 @@ class MessageListAPIViewTest(APITestCase):
             "Hi",
         )
 
-    def test_invalid_room_returns_empty_queryset(self):
+    def test_invalid_room_returns_404(self):
         """
-        Invalid room id should return
-        an empty list.
+        A room that does not exist is a 404 (not an empty 200 list).
         """
 
         self.client.force_authenticate(
@@ -495,12 +488,7 @@ class MessageListAPIViewTest(APITestCase):
 
         self.assertEqual(
             response.status_code,
-            status.HTTP_200_OK,
-        )
-
-        self.assertEqual(
-            len(response.data),
-            0,
+            status.HTTP_404_NOT_FOUND,
         )
 
     def test_response_contains_expected_fields(self):
@@ -755,7 +743,7 @@ class SendMessageAPIViewTest(APITestCase):
 
         self.assertEqual(
             response.status_code,
-            status.HTTP_400_BAD_REQUEST,
+            status.HTTP_403_FORBIDDEN,
         )
 
     def test_response_contains_message_data(self):
@@ -1896,7 +1884,7 @@ class LeaveGroupAPIViewTest(APITestCase):
 
         self.assertEqual(
             response.status_code,
-            status.HTTP_404_NOT_FOUND,
+            status.HTTP_403_FORBIDDEN,
         )
 
     def test_guest_cannot_leave(self):

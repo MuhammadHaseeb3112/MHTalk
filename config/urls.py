@@ -12,31 +12,44 @@ from .health import health
 
 urlpatterns = [
     path("api/health/", health, name="health"),
+]
 
-    path(
-        "api/schema/",
-        SpectacularAPIView.as_view(),
-        name="schema",
-    ),
+# Django admin: a secret path from ADMIN_URL (empty = admin switched off).
+# The default /admin/ is used only in development.
+_admin_url = (settings.ADMIN_URL or "").strip("/")
+if _admin_url:
+    urlpatterns.append(path(f"{_admin_url}/", admin.site.urls))
 
-    path(
-        "api/docs/",
-        SpectacularSwaggerView.as_view(
-            url_name="schema",
+# OpenAPI schema + Swagger/ReDoc: off in production unless API_DOCS_ENABLED,
+# and then only for staff users.
+if settings.API_DOCS_ENABLED:
+    from rest_framework.authentication import SessionAuthentication
+    from rest_framework.permissions import AllowAny, IsAdminUser
+    from rest_framework_simplejwt.authentication import JWTAuthentication
+
+    if settings.DEBUG:
+        _docs_kwargs = {"permission_classes": [AllowAny]}
+    else:
+        # Staff who signed in to the admin (session) or send a staff JWT.
+        _docs_kwargs = {
+            "permission_classes": [IsAdminUser],
+            "authentication_classes": [SessionAuthentication, JWTAuthentication],
+        }
+    urlpatterns += [
+        path("api/schema/", SpectacularAPIView.as_view(**_docs_kwargs), name="schema"),
+        path(
+            "api/docs/",
+            SpectacularSwaggerView.as_view(url_name="schema", **_docs_kwargs),
+            name="swagger-ui",
         ),
-        name="swagger-ui",
-    ),
-
-    path(
-        "api/redoc/",
-        SpectacularRedocView.as_view(
-            url_name="schema",
+        path(
+            "api/redoc/",
+            SpectacularRedocView.as_view(url_name="schema", **_docs_kwargs),
+            name="redoc",
         ),
-        name="redoc",
-    ),
-    
-    path("admin/", admin.site.urls),
+    ]
 
+urlpatterns += [
     path(
         "api/accounts/",
         include("apps.accounts.urls"),

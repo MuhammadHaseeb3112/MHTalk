@@ -20,6 +20,7 @@ from rest_framework.throttling import ScopedRateThrottle
 from rest_framework.views import APIView
 
 from .choices import MessageType
+from .permissions import require_message_member, require_room_member
 from .features import (
     broadcast_message_patch,
     can_change_disappearing,
@@ -42,6 +43,7 @@ from .utils import (
 
 def _member_message(request, message_id):
     """A message in one of the user's chats that is still visible to them."""
+    require_message_member(request.user, message_id)
     message = get_object_or_404(
         Message.objects.select_related("room"),
         pk=message_id,
@@ -152,7 +154,7 @@ class DisappearingMessagesAPIView(APIView):
         tags=["Chat"],
     )
     def post(self, request, pk):
-        room = get_object_or_404(ChatRoom, pk=pk, participants__user=request.user, is_active=True)
+        room = require_room_member(request.user, pk).room
         if not can_change_disappearing(room, request.user):
             return Response(
                 {"detail": "Only admins can change this group's settings."},

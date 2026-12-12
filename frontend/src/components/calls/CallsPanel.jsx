@@ -1,6 +1,7 @@
 import { useMemo, useState, useSyncExternalStore } from "react";
 import { getCallInfo, selectCallInfo, subscribeCallInfo } from "./callInfoStore";
 import { Phone, PhoneCall, PhoneIncoming, PhoneMissed, PhoneOutgoing, Video } from "lucide-react";
+import { loadOlderCalls } from "../../store/actions";
 import { useStore } from "../../store/store";
 import { dayLabel, duration as formatDuration, listTime } from "../../utils/format";
 import { contactsByUser, displayUserName, roomTitle } from "../../utils/messages";
@@ -18,6 +19,7 @@ export default function CallsPanel() {
   const app = useApp();
   const { startCall } = useCalls();
   const calls = useStore((state) => state.calls);
+  const callsHasMore = useStore((state) => state.callsHasMore);
   const rooms = useStore((state) => state.rooms);
   const contacts = useStore((state) => state.contacts);
   const me = useStore((state) => state.me);
@@ -69,7 +71,14 @@ export default function CallsPanel() {
         }
       />
       <SearchInput value={query} onChange={setQuery} placeholder="Search name or number" />
-      <div className="panel__scroll">
+      <div
+        className="panel__scroll"
+        onScroll={(event) => {
+          // History is paginated: load the next page near the bottom.
+          const el = event.currentTarget;
+          if (callsHasMore && el.scrollTop + el.clientHeight >= el.scrollHeight - 200) loadOlderCalls();
+        }}
+      >
         {favorites.length && !query ? (
           <>
             <div className="section-label section-label--plain">Favorites</div>
@@ -132,6 +141,11 @@ export default function CallsPanel() {
             );
           })}
         </div>
+        {callsHasMore && !query ? (
+          <button type="button" className="calls-load-more" onClick={() => loadOlderCalls()}>
+            Load older calls
+          </button>
+        ) : null}
       </div>
       {app.compact ? (
         <div className="fab-stack">

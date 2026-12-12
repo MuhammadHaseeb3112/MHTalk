@@ -41,6 +41,16 @@ CACHES = {
 REST_FRAMEWORK = {
     **REST_FRAMEWORK,  # noqa: F405
     "DEFAULT_THROTTLE_CLASSES": (),
+    # The sign-in views keep their own throttles; loose here, tight in the
+    # dedicated throttle tests (apps/accounts/tests/test_security.py).
+    "DEFAULT_THROTTLE_RATES": {
+        **REST_FRAMEWORK["DEFAULT_THROTTLE_RATES"],  # noqa: F405
+        "login": "10000/min",
+        "login_account": "10000/min",
+        "register": "10000/min",
+        "token_refresh": "10000/min",
+        "otp": "10000/min",
+    },
 }
 
 PASSWORD_HASHERS = [

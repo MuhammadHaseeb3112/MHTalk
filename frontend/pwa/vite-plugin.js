@@ -14,6 +14,8 @@ const here = dirname(fileURLToPath(import.meta.url));
 const PUBLIC_SHELL = [
   "/index.html",
   "/offline.html",
+  "/offline.js",
+  "/theme-init.js",
   "/manifest.webmanifest",
   "/favicon.svg",
   "/pwa-192.png",

@@ -42,6 +42,25 @@ from .serializers import (
 )
 
 
+
+def owned_status(user, pk):
+    """
+    An active status of ``user``: 404 when no such active status exists,
+    403 when it belongs to someone else (delete, privacy and viewers are
+    owner-only).
+    """
+    from rest_framework.exceptions import NotFound, PermissionDenied
+
+    status_obj = Status.objects.filter(
+        pk=pk, is_deleted=False, expires_at__gt=timezone.now()
+    ).first()
+    if status_obj is None:
+        raise NotFound("Status not found.")
+    if status_obj.user_id != user.id:
+        raise PermissionDenied("Only the owner can do this.")
+    return status_obj
+
+
 class StatusContactsAPIView(APIView):
     """List saved contacts and existing private-chat contacts for status privacy controls."""
     permission_classes = (permissions.IsAuthenticated,)
@@ -489,13 +508,7 @@ class DeleteStatusAPIView(APIView):
         pk,
     ):
 
-        status_obj = get_object_or_404(
-            Status,
-            pk=pk,
-            user=request.user,
-            is_deleted=False,
-            expires_at__gt=timezone.now(),
-        )
+        status_obj = owned_status(request.user, pk)
 
         status_obj.is_deleted = True
         media = status_obj.media
@@ -525,13 +538,7 @@ class UpdateStatusPrivacyAPIView(APIView):
         tags=["Status"],
     )
     def post(self, request, pk):
-        get_object_or_404(
-            Status,
-            pk=pk,
-            user=request.user,
-            is_deleted=False,
-            expires_at__gt=timezone.now(),
-        )
+        owned_status(request.user, pk)
         return Response(
             {"detail": "Status privacy applies to new updates only. Publish a new status to use a different audience; existing updates are unchanged."},
             status=status.HTTP_400_BAD_REQUEST,
@@ -559,13 +566,7 @@ class StatusViewersAPIView(generics.ListAPIView):
 
     def get_queryset(self):
 
-        status_obj = get_object_or_404(
-            Status,
-            pk=self.kwargs["pk"],
-            user=self.request.user,
-            is_deleted=False,
-            expires_at__gt=timezone.now(),
-        )
+        status_obj = owned_status(self.request.user, self.kwargs["pk"])
 
         return (
             StatusView.objects.filter(

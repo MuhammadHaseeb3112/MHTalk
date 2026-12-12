@@ -53,7 +53,7 @@ class DeleteAccountTests(TestCase):
         login = self.client.post(
             "/api/accounts/login/", {"phone_number": self.alice.phone_number, "password": PASSWORD}, format="json"
         )
-        self.refresh = login.data["refresh"]
+        self.refresh = login.cookies["mhtalk_refresh"].value
         self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {login.data['access']}")
 
     def delete(self, phone="+923000006001", password=PASSWORD):

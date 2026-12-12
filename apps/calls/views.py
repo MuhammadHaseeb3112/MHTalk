@@ -4,6 +4,8 @@ from asgiref.sync import async_to_sync
 from channels.layers import get_channel_layer
 from django.db import transaction
 from django.shortcuts import get_object_or_404
+
+from config.pagination import CallHistoryPagination
 from django.utils import timezone
 
 from rest_framework import generics
@@ -99,6 +101,14 @@ class StartCallAPIView(APIView):
             ChatRoom,
             pk=request.data.get("room"),
         )
+
+        # Membership first: an outsider must not learn anything about the
+        # room (not even whether a call is running in it).
+        if not room.participants.filter(user=request.user).exists():
+            return Response(
+                {"detail": "You are not a participant of this room."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
 
         if room.room_type == RoomType.GROUP:
             return self.start_group(request, room)
@@ -481,8 +491,13 @@ class EndCallAPIView(APIView):
 
 
 class CallHistoryAPIView(generics.ListAPIView):
+    """
+    Paginated: ``{"count", "next", "previous", "results"}``, newest first,
+    30 per page (``?page=2``, ``?page_size=`` up to 100).
+    """
 
     serializer_class = CallSerializer
+    pagination_class = CallHistoryPagination
 
     permission_classes = (
         permissions.IsAuthenticated,
@@ -497,6 +512,8 @@ class CallHistoryAPIView(generics.ListAPIView):
         },
         tags=["Calls"],
     )
+    def get(self, request, *args, **kwargs):
+        return super().get(request, *args, **kwargs)
 
     def get_queryset(
         self,
@@ -621,6 +638,8 @@ class HoldCallAPIView(APIView):
             Call,
             pk=pk,
         )
+        if not call.participants.filter(user=request.user).exists():
+            return Response({"detail": "You are not a participant of this call."}, status=status.HTTP_403_FORBIDDEN)
 
         if call.status != CallStatus.ONGOING:
 
@@ -696,6 +715,8 @@ class ResumeCallAPIView(APIView):
             Call,
             pk=pk,
         )
+        if not call.participants.filter(user=request.user).exists():
+            return Response({"detail": "You are not a participant of this call."}, status=status.HTTP_403_FORBIDDEN)
 
         if call.status != CallStatus.ONGOING:
 

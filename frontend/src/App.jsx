@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { onSessionExpired, tokens } from "./api/client";
+import { onSessionExpired, refreshAccessToken, serverLogout, tokens } from "./api/client";
 import { authApi } from "./api/endpoints";
 import { Spinner, ToastHost } from "./components/common/ui";
 import DialogHost from "./components/common/DialogHost";
@@ -39,7 +39,9 @@ export default function App() {
   const path = usePathname();
   const joinCode = JOIN_PATTERN.exec(path)?.[1] || null;
   const me = useStore((state) => state.me);
-  const [checking, setChecking] = useState(Boolean(tokens.access || tokens.refresh));
+  // The refresh token is an HttpOnly cookie JavaScript can't see, so every
+  // start-up asks the server whether a session exists.
+  const [checking, setChecking] = useState(true);
 
   const signOutLocally = useCallback(() => {
     realtime.stop();
@@ -55,18 +57,21 @@ export default function App() {
     await bootstrap();
   }, [signOutLocally]);
 
-  // Restore an existing session on load.
+  // Restore an existing session on load: refresh cookie -> access token (in memory) -> me.
   useEffect(() => {
     let cancelled = false;
-    if (!tokens.access && !tokens.refresh) return undefined;
-    authApi
-      .me()
+    refreshAccessToken()
+      .then(() => authApi.me())
       .then((user) => {
         if (!cancelled) return startSession(user);
         return null;
       })
       .catch(() => {
-        if (!cancelled) signOutLocally();
+        if (!cancelled) {
+          realtime.stop();
+          tokens.clear();
+          dispatch({ type: "reset" });
+        }
       })
       .finally(() => {
         if (!cancelled) setChecking(false);
@@ -109,8 +114,8 @@ export default function App() {
   }, [checking, me, path]);
 
   const handleAuthenticated = useCallback(
-    async ({ access, refresh, user }) => {
-      tokens.set({ access, refresh });
+    async ({ access, user }) => {
+      tokens.set({ access });
       await startSession(user);
       // The route guard may already have moved on (e.g. back to /join/<code>).
       if (["/login", "/signup"].includes(window.location.pathname)) navigate(takeAfterLogin(), { replace: true });
@@ -121,7 +126,7 @@ export default function App() {
   const handleLogout = useCallback(async () => {
     await forgetBackgroundPushOnLogout();
     try {
-      if (tokens.refresh) await authApi.logout(tokens.refresh);
+      await serverLogout();
     } catch {
       /* the token may already be invalid */
     }

@@ -211,7 +211,8 @@ class AccountTests(TestCase):
         self.assertIn("access", response.data)
         self.assertEqual(response.data["user"]["profile"]["display_name"], "Sara")
 
-        refreshed = client.post("/api/accounts/token/refresh/", {"refresh": response.data["refresh"]}, format="json")
+        self.assertNotIn("refresh", response.data)  # only in the HttpOnly cookie
+        refreshed = client.post("/api/accounts/token/refresh/")
         self.assertEqual(refreshed.status_code, 200)
         self.assertIn("access", refreshed.data)
 
@@ -254,7 +255,7 @@ class MissedCallTests(TestCase):
         client = APIClient()
         client.force_authenticate(callee)
         self.assertEqual(client.get("/api/calls/missed/").data["unseen_count"], 1)
-        history = client.get("/api/calls/history/").data
+        history = client.get("/api/calls/history/").data["results"]
         self.assertTrue(history[0]["is_missed"])
         self.assertFalse(history[0]["is_missed_seen"])
         client.post("/api/calls/missed/")

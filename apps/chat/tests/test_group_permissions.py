@@ -175,7 +175,7 @@ class InviteLinkTests(TestCase):
 
     def test_only_allowed_members_see_link(self):
         self.assertEqual(self.link(self.bob).status_code, 403)
-        self.assertEqual(self.link(self.dave).status_code, 404)
+        self.assertEqual(self.link(self.dave).status_code, 403)  # not a member
         response = self.link(self.alice)
         self.assertEqual(response.status_code, 200)
         code = response.data["code"]

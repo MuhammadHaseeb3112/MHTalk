@@ -67,6 +67,10 @@ MIDDLEWARE = [
     'django.contrib.auth.middleware.AuthenticationMiddleware',
     'django.contrib.messages.middleware.MessageMiddleware',
     'django.middleware.clickjacking.XFrameOptionsMiddleware',
+    # Content-Security-Policy for everything Django answers (API, admin).
+    'django.middleware.csp.ContentSecurityPolicyMiddleware',
+    # Optional IP allow-list for the admin (ADMIN_ALLOWED_IPS).
+    'config.middleware.AdminIPRestrictionMiddleware',
 ]
 
 ROOT_URLCONF = 'config.urls'
@@ -170,6 +174,10 @@ REST_FRAMEWORK = {
     
     "DEFAULT_SCHEMA_CLASS": "drf_spectacular.openapi.AutoSchema",
 
+    # Bounded lists: ?page_size= is capped at 100 (see config/pagination.py).
+    "DEFAULT_PAGINATION_CLASS": "config.pagination.OptionalPagination",
+    "PAGE_SIZE": 50,
+
     # Abuse protection. Counters live in the shared cache (Redis), so limits
     # hold across every server process. Login/register get a tight scope.
     "DEFAULT_THROTTLE_CLASSES": (
@@ -181,6 +189,12 @@ REST_FRAMEWORK = {
         "anon": config("THROTTLE_ANON", default="120/min"),
         "user": config("THROTTLE_USER", default="2000/min"),
         "auth": config("THROTTLE_AUTH", default="20/min"),
+        # Sign-in brute-force limits (apps/accounts/throttles.py): 429 after ~5 tries.
+        "login": config("THROTTLE_LOGIN", default="5/min"),
+        "login_account": config("THROTTLE_LOGIN_ACCOUNT", default="5/min"),
+        "register": config("THROTTLE_REGISTER", default="5/min"),
+        "token_refresh": config("THROTTLE_TOKEN_REFRESH", default="10/min"),
+        "otp": config("THROTTLE_OTP", default="5/min"),
         "link_preview": config("THROTTLE_LINK_PREVIEW", default="60/min"),
         # Group invite link preview/join (per user).
         "invite": config("THROTTLE_INVITE", default="30/min"),
@@ -204,6 +218,18 @@ SPECTACULAR_SETTINGS = {
     "LICENSE": {
         "name": "MIT",
     },
+}
+
+# The refresh token lives only in this HttpOnly cookie (apps/accounts/auth_cookies.py);
+# the web app keeps the short-lived access token in memory.
+AUTH_REFRESH_COOKIE = {
+    "NAME": config("AUTH_COOKIE_NAME", default="mhtalk_refresh"),
+    "PATH": "/api/accounts/",
+    "SECURE": config("AUTH_COOKIE_SECURE", default=True, cast=bool),
+    # Strict: never sent on cross-site requests. A frontend on another site
+    # (not the default same-origin setup) needs AUTH_COOKIE_SAMESITE=None.
+    "SAMESITE": config("AUTH_COOKIE_SAMESITE", default="Strict"),
+    "DOMAIN": config("AUTH_COOKIE_DOMAIN", default="") or None,
 }
 
 SIMPLE_JWT = {
@@ -266,6 +292,9 @@ CORS_ALLOWED_ORIGINS = config(
     default="http://localhost:5173,http://127.0.0.1:5173",
     cast=lambda v: [origin.strip() for origin in v.split(",") if origin.strip()],
 )
+# A frontend on another origin sends the refresh cookie with credentials.
+CORS_ALLOW_CREDENTIALS = True
+
 CSRF_TRUSTED_ORIGINS = config(
     "CSRF_TRUSTED_ORIGINS",
     default="",
@@ -388,3 +417,41 @@ VAPID_PRIVATE_KEY = config("VAPID_PRIVATE_KEY", default="")
 VAPID_SUBJECT = config("VAPID_SUBJECT", default="mailto:admin@example.com")
 # Run push jobs synchronously (tests only).
 MHTALK_PUSH_INLINE = False
+
+
+# ----------------------------------------------------------------------
+# Admin and API docs exposure
+# ----------------------------------------------------------------------
+# Django admin path. Production must use a hard-to-guess value, e.g.
+# ADMIN_URL=api/control-8f2k1x9q/  (keep it under api/ so the proxy forwards it).
+# An empty value turns the admin off.
+ADMIN_URL = config("ADMIN_URL", default="admin/")
+# Optional comma-separated IPs/CIDRs allowed to open the admin (empty = any).
+ADMIN_ALLOWED_IPS = config(
+    "ADMIN_ALLOWED_IPS",
+    default="",
+    cast=lambda v: [item.strip() for item in v.split(",") if item.strip()],
+)
+# Swagger/ReDoc/schema: on in development, off in production unless enabled.
+API_DOCS_ENABLED = config("API_DOCS_ENABLED", default=True, cast=bool)
+
+# ----------------------------------------------------------------------
+# Content-Security-Policy for responses produced by Django (JSON API,
+# admin, error pages). The React app's own policy is set by the proxy
+# (deploy/Caddyfile). No inline scripts anywhere.
+# ----------------------------------------------------------------------
+from django.utils.csp import CSP  # noqa: E402
+
+SECURE_CSP = {
+    "default-src": [CSP.SELF],
+    "script-src": [CSP.SELF],
+    "style-src": [CSP.SELF, CSP.UNSAFE_INLINE],
+    "img-src": [CSP.SELF, "data:"],
+    "font-src": [CSP.SELF],
+    "connect-src": [CSP.SELF],
+    "object-src": [CSP.NONE],
+    "base-uri": [CSP.NONE],
+    "form-action": [CSP.SELF],
+    "frame-ancestors": [CSP.NONE],
+}
+X_FRAME_OPTIONS = "DENY"

@@ -8,10 +8,27 @@
 		X-Content-Type-Options nosniff
 		Referrer-Policy same-origin
 		Permissions-Policy "geolocation=(self), camera=(self), microphone=(self), display-capture=(self)"
+		# HTTPS only, for this host and every subdomain, for a year.
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		# Defaults for the React app ("?" = only when the response has none, so
+		# Django's own stricter policy on /api and the /media policy below win).
+		# No inline or eval'd scripts. connect-src: this site's API + its
+		# WebSockets, and GIPHY (GIF picker). Calls use WebRTC/TURN, which CSP
+		# does not govern; the TURN server list comes from /api/calls/ice-servers/.
+		?Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; media-src 'self' data: blob: https://*.giphy.com; font-src 'self' data:; connect-src 'self' wss://{host} https://*.giphy.com; worker-src 'self'; manifest-src 'self'; frame-src 'none'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'"
+		?X-Frame-Options DENY
 	}
 
-	# Backend: REST API, WebSockets (chat + call signalling), admin, API docs assets.
-	@backend path /api/* /ws/* /admin/* /static/*
+	# The Django admin is not public: it lives on a secret path under /api/
+	# (ADMIN_URL in .env.prod). The old /admin/ address answers 404.
+	@oldadmin path /admin /admin/*
+	handle @oldadmin {
+		respond "Not found" 404
+	}
+
+	# Backend: REST API (and the admin on its secret /api/... path),
+	# WebSockets (chat + call signalling), admin static files.
+	@backend path /api/* /ws/* /static/*
 	handle @backend {
 		reverse_proxy web:8000 {
 			flush_interval -1
@@ -28,6 +45,12 @@
 		respond @private "Not found" 404
 		root * /media
 		header Cache-Control "private, max-age=86400"
+		# An uploaded file that a browser could run as a page (HTML, SVG, XML)
+		# is sandboxed and downloaded, so it can never execute script on this
+		# origin. Photos, videos, voice notes and PDFs are unaffected.
+		@active path_regexp active (?i)\.(html?|xhtml|svgz?|xml|xsl)$
+		header @active Content-Security-Policy "default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'; sandbox"
+		header @active Content-Disposition attachment
 		file_server {
 			hide /media/private
 		}
@@ -114,7 +137,7 @@ stockpulse-pos.duckdns.org {
 edumind.publicvm.com, www.edumind.publicvm.com {
 	encode zstd gzip
 	header {
-		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		Strict-Transport-Security "max-age=31536000"
 		-Server
 	}
 	reverse_proxy edumind-web:80

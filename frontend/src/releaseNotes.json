@@ -1,5 +1,15 @@
 [
   {
+    "version": "1.41.0",
+    "date": "2026-12-12",
+    "title": "Security update",
+    "items": [
+      "Your sign-in is now kept in a protected cookie the page itself can't read, so it's much harder to steal. You stay signed in as before.",
+      "Stricter protection against malicious scripts and too many wrong password attempts.",
+      "Call history now loads older calls as you scroll."
+    ]
+  },
+  {
     "version": "1.40.0",
     "date": "2026-11-11",
     "title": "Swipe to reply, safer view once",

@@ -1003,3 +1003,20 @@
     text-align: left;
   }
 }
+
+/* Call history is paginated: older calls load on scroll or with this button. */
+.calls-load-more {
+  display: block;
+  margin: 8px auto 16px;
+  padding: 8px 18px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--accent);
+  font: inherit;
+  font-size: 14px;
+  cursor: pointer;
+}
+.calls-load-more:hover {
+  background: var(--accent-soft);
+}

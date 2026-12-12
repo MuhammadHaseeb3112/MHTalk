@@ -24,6 +24,7 @@ export const initialState = {
   myStatuses: [],
   statusLoaded: false,
   calls: [],
+  callsHasMore: false,
   missedUnseen: 0,
   activeCalls: {}, // roomId -> ringing/ongoing group call (drives the "Join" banners)
   currentCallId: null, // the group call I'm in (no "Join" button for it)
@@ -208,7 +209,12 @@ export function reducer(state, action) {
     case "status/set":
       return { ...state, statusFeed: action.feed, myStatuses: action.mine, statusLoaded: true };
     case "calls/set":
-      return { ...state, calls: action.calls };
+      return { ...state, calls: action.calls, callsHasMore: Boolean(action.hasMore) };
+    case "calls/append": {
+      const seen = new Set(state.calls.map((call) => call.id));
+      const older = action.calls.filter((call) => !seen.has(call.id));
+      return { ...state, calls: [...state.calls, ...older], callsHasMore: Boolean(action.hasMore) };
+    }
     case "calls/missed":
       return { ...state, missedUnseen: action.count };
     case "calls/active":

@@ -30,12 +30,26 @@ SECURE_SSL_REDIRECT = config("SECURE_SSL_REDIRECT", default=False, cast=bool)
 SECURE_REDIRECT_EXEMPT = [r"^api/health/$"]
 SECURE_CONTENT_TYPE_NOSNIFF = True
 SECURE_REFERRER_POLICY = "same-origin"
-SECURE_HSTS_SECONDS = config("SECURE_HSTS_SECONDS", default=0, cast=int)
-SECURE_HSTS_INCLUDE_SUBDOMAINS = False
+SECURE_HSTS_SECONDS = config("SECURE_HSTS_SECONDS", default=31536000, cast=int)
+SECURE_HSTS_INCLUDE_SUBDOMAINS = config("SECURE_HSTS_INCLUDE_SUBDOMAINS", default=True, cast=bool)
 X_FRAME_OPTIONS = "DENY"
 
 SESSION_COOKIE_SECURE = True
 CSRF_COOKIE_SECURE = True
+AUTH_REFRESH_COOKIE["SECURE"] = True  # noqa: F405 (never over plain HTTP in production)
+
+# Client IP for rate limits: Caddy is the one proxy in front of the app and
+# appends the real client address to X-Forwarded-For.
+REST_FRAMEWORK = {
+    **REST_FRAMEWORK,  # noqa: F405
+    "NUM_PROXIES": config("NUM_PROXIES", default=1, cast=int),
+}
+
+# Admin + API docs are not public in production: the admin lives on a secret
+# path (ADMIN_URL, optional ADMIN_ALLOWED_IPS) and the docs are off unless
+# API_DOCS_ENABLED=True (then only staff users can open them).
+ADMIN_URL = config("ADMIN_URL", default="")
+API_DOCS_ENABLED = config("API_DOCS_ENABLED", default=False, cast=bool)
 
 STATIC_ROOT = BASE_DIR / "staticfiles"
 

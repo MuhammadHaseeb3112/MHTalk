@@ -1,6 +1,6 @@
 from django.urls import path
-from rest_framework_simplejwt.views import TokenRefreshView
 
+from .auth_cookies import CookieTokenRefreshView
 from .views import (
     RegisterAPIView,
     LoginAPIView,
@@ -22,7 +22,7 @@ urlpatterns = [
     path("register/", RegisterAPIView.as_view(), name="register"),
     path("login/", LoginAPIView.as_view(), name="login"),
     path("logout/", LogoutAPIView.as_view(), name="logout"),
-    path("token/refresh/", TokenRefreshView.as_view(), name="token-refresh"),
+    path("token/refresh/", CookieTokenRefreshView.as_view(), name="token-refresh"),
     path("me/", MeAPIView.as_view(), name="me"),
     path("profile/update/", UpdateProfileAPIView.as_view(), name="update-profile"),
     path("contacts/", ContactListCreateAPIView.as_view(), name="contact-list-create"),

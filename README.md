@@ -51,7 +51,7 @@ What this project demonstrates beyond the features themselves:
 
 - **Real-time systems at scale.** Every event (messages, receipts, typing, presence, calls) goes through a Redis channel layer, so any number of server processes can run side by side and a message sent through one worker reaches sockets held by another. No state lives in process memory.
 - **Database performance.** Every list endpoint runs a fixed number of queries no matter how much data there is, and tests fail if that ever regresses. Read receipts for hundreds of messages in a large group are written in about 7 queries instead of one pass per message. Connections go through a bounded pool.
-- **Security by design.** JWT with refresh rotation and a blacklist, permission and privacy checks on every endpoint and socket, rate limiting, link previews protected against SSRF (private and loopback addresses are blocked, even after redirects), and view-once media that is never reachable by URL.
+- **Security by design.** Refresh token in an HttpOnly cookie (access token in memory only) with rotation and a blacklist, a strict Content-Security-Policy, permission and privacy checks on every endpoint and socket, rate limiting, link previews protected against SSRF (private and loopback addresses are blocked, even after redirects), and view-once media that is never reachable by URL.
 - **WebRTC calling.** One-to-one and group calls (mesh, up to 8 people) with signalling over WebSockets, screen sharing, and short-lived TURN credentials minted by the server.
 - **Product polish.** A layout closely modelled on WhatsApp Web, a separate phone layout, light and dark themes, an in-browser photo editor (draw, text, shapes, blur, crop), offline support, and Web Push notifications that arrive even when the app is closed.
 - **Media pipeline.** Uploads up to 100 MB, videos trimmed on the server with ffmpeg (stream copy, no re-encode), a built-in photo editor, and an original sticker set generated from code (SVG → WebP).
@@ -227,8 +227,8 @@ browsers, register two accounts and start chatting.
 | URL | What |
 |---|---|
 | http://localhost:5173 | The app |
-| http://localhost:8001/api/docs/ | Swagger UI (interactive API docs) |
-| http://localhost:8001/admin/ | Django admin |
+| http://localhost:8001/api/docs/ | Swagger UI (interactive API docs, development only) |
+| http://localhost:8001/admin/ | Django admin (production: secret `ADMIN_URL`) |
 | http://localhost:8001/api/health/ | Health check |
 
 After pulling new code, run `docker compose up -d --build` (for new Python
@@ -255,7 +255,9 @@ production). Templates: [`.env.example`](.env.example) and [`deploy/env.prod.exa
 | `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, `VAPID_SUBJECT` | Web Push (`python manage.py generate_vapid_keys`) |
 | `MHTALK_AI_PROVIDER`, `MHTALK_AI_API_KEY` | MHTalk AI (`gemini` and `groq` have free keys) |
 | `USE_S3_MEDIA`, `S3_*` | Store uploads in S3 / Cloudflare R2 / Backblaze B2 |
-| `THROTTLE_*` | Rate limits (auth, anonymous, user, invite links, link previews) |
+| `THROTTLE_*` | Rate limits (login, login per account, register, token refresh, anonymous, user, invite links, link previews) |
+| `ADMIN_URL`, `ADMIN_ALLOWED_IPS` | Secret admin path and optional IP allow-list (production) |
+| `API_DOCS_ENABLED` | Swagger / schema in production (off by default; staff-only when on) |
 | `WEB_CONCURRENCY`, `DB_POOL_MAX_SIZE` | Worker processes and DB connections per worker |
 
 Keep `.env` files out of Git. They are already in `.gitignore`.
@@ -342,8 +344,8 @@ adding capacity.
 
 ## 📡 API & real-time events
 
-- Interactive docs at **`/api/docs/`** (OpenAPI schema at `/api/schema/`), covering about 90 endpoints under `/api/accounts`, `/api/chat`, `/api/status`, `/api/calls` and `/api/notifications`.
-- Authentication: `Authorization: Bearer <access token>` (JWT, refresh with rotation and blacklist).
+- Interactive docs at **`/api/docs/`** in development (OpenAPI schema at `/api/schema/`; off or staff-only in production), covering about 90 endpoints under `/api/accounts`, `/api/chat`, `/api/status`, `/api/calls` and `/api/notifications`.
+- Authentication: `Authorization: Bearer <access token>` (JWT). Login returns the access token and sets the refresh token as an HttpOnly cookie; `POST /api/accounts/token/refresh/` rotates it.
 - WebSockets (`?token=<access>`):
 
 | Socket | Purpose |
@@ -383,11 +385,15 @@ docker-compose.prod.yml   production stack
 
 ## 🔐 Security
 
-- JWT with refresh rotation and a blacklist. Passwords use Django's hashers. Login and registration are rate-limited.
-- Every endpoint and socket checks room membership and permissions. Privacy rules are enforced on the server before data leaves the API.
+- **Tokens out of JavaScript's reach.** The refresh token lives only in an `HttpOnly; Secure; SameSite=Strict` cookie scoped to `/api/accounts/`; the 30-minute access token is kept in memory (never `localStorage`) and refreshed silently. Every refresh rotates the cookie and blacklists the old token, so a replayed token is refused.
+- **Content-Security-Policy everywhere.** No inline or `eval`'d scripts (the React app, the offline page, Django's API and admin), `frame-ancestors 'none'` plus `X-Frame-Options: DENY`, and uploaded HTML/SVG files are sandboxed and downloaded instead of rendered.
+- **Brute-force limits.** Login is limited per IP and per phone number, plus registration and token refresh (429 with `Retry-After` after about 5 tries a minute), with counters in Redis.
+- **Nothing public that shouldn't be.** In production the Django admin lives on a secret path (optionally IP-restricted), and Swagger/the OpenAPI schema are off (or staff-only).
+- Every room, message, call and status endpoint checks membership: 404 when the object doesn't exist, 403 when you're not a participant (covered by tests). Privacy rules are enforced on the server before data leaves the API. Passwords use Django's hashers.
+- List endpoints are bounded (`max_page_size` 100, call history paginated, message history windowed).
 - View-once files are never publicly addressable. Link previews block private, loopback and link-local addresses (including after redirects).
 - TURN credentials are short-lived and minted per user; no secrets ship in the JavaScript.
-- Production runs behind HTTPS with secure cookies, HSTS (optional), `nosniff`, `X-Frame-Options: DENY` and a strict referrer policy.
+- Production runs behind HTTPS with secure cookies, HSTS with `includeSubDomains`, `nosniff` and a strict referrer policy; `/api/health/` is the public uptime probe.
 - Messages are stored on the server (no end-to-end encryption). This is a portfolio project, not a replacement for WhatsApp.
 
 ---

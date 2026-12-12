@@ -168,7 +168,7 @@ class PollTests(TestCase):
         self.assertEqual(self.bob_client.post(f"/api/chat/messages/{data['id']}/poll/vote/", {"option_ids": 5}, format="json").status_code, 400)
         outsider = client_for(make_user("+923100000009"))
         option = data["poll"]["options"][0]["id"]
-        self.assertEqual(self.vote(outsider, data["id"], [option]).status_code, 404)
+        self.assertEqual(self.vote(outsider, data["id"], [option]).status_code, 403)
         text = Message.objects.create(room=self.group, sender=self.alice, content="hi")
         self.assertEqual(self.vote(self.bob_client, text.id, [option]).status_code, 400)
 
@@ -336,7 +336,7 @@ class DisappearingMessagesTests(TestCase):
         self.assertEqual(self.set_timer(self.alice_client, "abc").status_code, 400)
         self.assertEqual(self.set_timer(self.alice_client, True).status_code, 400)
         outsider = client_for(make_user("+923300000009"))
-        self.assertEqual(self.set_timer(outsider, 86400).status_code, 404)
+        self.assertEqual(self.set_timer(outsider, 86400).status_code, 403)
 
     def test_group_timer_follows_edit_group_info_permission(self):
         carol = make_user("+923300000003")
@@ -372,7 +372,7 @@ class DisappearingMessagesTests(TestCase):
         self.assertEqual(row["last_message"]["id"], keep.id)
         detail = c.get(f"/api/chat/rooms/{self.room.id}/").data
         self.assertEqual([m["id"] for m in detail["messages"]], [keep.id])
-        self.assertEqual(c.post("/api/chat/messages/react/", {"message": gone.id, "emoji": "👍"}, format="json").status_code, 400)
+        self.assertEqual(c.post("/api/chat/messages/react/", {"message": gone.id, "emoji": "👍"}, format="json").status_code, 404)
         self.assertEqual(c.get(f"/api/chat/messages/{gone.id}/info/").status_code, 404)
 
     def test_reply_to_disappeared_message_has_no_quote(self):
@@ -475,7 +475,7 @@ class ViewOnceTests(TestCase):
         message_id = self.upload().data["data"]["id"]
         url = f"/api/chat/messages/{message_id}/view-once/"
         self.assertEqual(self.alice_client.get(url).status_code, 403)
-        self.assertEqual(client_for(make_user("+923400000009")).get(url).status_code, 404)
+        self.assertEqual(client_for(make_user("+923400000009")).get(url).status_code, 403)
         self.assertEqual(APIClient().get(url).status_code, 401)
         self.assertFalse(ViewOnceOpen.objects.exists())
         normal = self.upload(view_once=False).data["data"]["id"]

@@ -9,6 +9,9 @@ from rest_framework import serializers
 
 from rest_framework_simplejwt.tokens import RefreshToken
 
+from .auth_cookies import clear_refresh_cookie, login_response, refresh_from_request
+from .throttles import LoginAccountRateThrottle, LoginRateThrottle, RegisterRateThrottle
+
 from .models import Profile, Contact, User
 from .utils import broadcast_presence_refresh, normalize_phone_variants, notify_profile_changed
 from .serializers import (
@@ -33,8 +36,8 @@ class RegisterAPIView(APIView):
     """
 
     permission_classes = [AllowAny]
-    # Brute-force protection: THROTTLE_AUTH requests/minute per IP.
-    throttle_scope = "auth"
+    # Brute-force protection: THROTTLE_REGISTER per IP (429 when exceeded).
+    throttle_classes = [RegisterRateThrottle]
 
     @extend_schema(
         summary="Register User",
@@ -63,17 +66,15 @@ class RegisterAPIView(APIView):
 
         if serializer.is_valid():
             user = serializer.save()
-            # Return tokens so the client can sign the new user in immediately.
-            refresh = RefreshToken.for_user(user)
-
-            return Response(
+            # Signed in immediately: access token in the body, refresh token
+            # only in the HttpOnly cookie (never readable by JavaScript).
+            return login_response(
+                user,
                 {
                     "message": "User registered successfully.",
                     "user": UserSerializer(user, context={"viewer": user}).data,
-                    "access": str(refresh.access_token),
-                    "refresh": str(refresh),
                 },
-                status=status.HTTP_201_CREATED,
+                status.HTTP_201_CREATED,
             )
 
         return Response(
@@ -88,14 +89,16 @@ class LoginAPIView(APIView):
     """
 
     permission_classes = [AllowAny]
-    # Brute-force protection: THROTTLE_AUTH requests/minute per IP.
-    throttle_scope = "auth"
+    # Brute-force protection: THROTTLE_LOGIN per IP and THROTTLE_LOGIN_ACCOUNT
+    # per phone number (429 + Retry-After when exceeded).
+    throttle_classes = [LoginRateThrottle, LoginAccountRateThrottle]
 
     @extend_schema(
         summary="Login",
         request=LoginSerializer,
         description="""
-        Authenticate a user and return JWT access and refresh tokens.
+        Authenticate a user. Returns the access token; the refresh token is
+        set as an HttpOnly cookie.
         """,
         responses={
             200: OpenApiResponse(
@@ -115,16 +118,13 @@ class LoginAPIView(APIView):
         if serializer.is_valid():
             user = serializer.validated_data["user"]
 
-            refresh = RefreshToken.for_user(user)
-
-            return Response(
+            return login_response(
+                user,
                 {
                     "message": "Login successful.",
-                    "access": str(refresh.access_token),
-                    "refresh": str(refresh),
                     "user": UserSerializer(user, context={"viewer": user}).data,
                 },
-                status=status.HTTP_200_OK,
+                status.HTTP_200_OK,
             )
 
         return Response(
@@ -136,9 +136,12 @@ class LoginAPIView(APIView):
 class LogoutAPIView(APIView):
     """
     Logout a user by blacklisting the refresh token.
+
+    Works even when the access token has already expired: the refresh token
+    comes from the HttpOnly cookie, and the cookie is always deleted.
     """
 
-    permission_classes = [IsAuthenticated]
+    permission_classes = [AllowAny]
 
     @extend_schema(
         summary="Logout",
@@ -160,27 +163,14 @@ class LogoutAPIView(APIView):
     )
 
     def post( self, request,) -> Response:
-        try:
-            refresh_token = request.data.get("refresh")
-
-            token = RefreshToken(refresh_token)
-
-            token.blacklist()
-
-            return Response(
-                {
-                    "message": "Logout successful."
-                },
-                status=status.HTTP_200_OK,
-            )
-
-        except Exception:
-            return Response(
-                {
-                    "error": "Invalid refresh token."
-                },
-                status=status.HTTP_400_BAD_REQUEST,
-            )
+        refresh_token = refresh_from_request(request)
+        if refresh_token:
+            try:
+                RefreshToken(refresh_token).blacklist()
+            except Exception:
+                pass  # already expired/revoked: signing out still succeeds
+        response = Response({"message": "Logout successful."}, status=status.HTTP_200_OK)
+        return clear_refresh_cookie(response)
 
 
 class MeAPIView(APIView):
@@ -513,4 +503,5 @@ class DeleteAccountAPIView(APIView):
         serializer = DeleteAccountSerializer(data=request.data, context={"request": request})
         serializer.is_valid(raise_exception=True)
         delete_account(request.user)
-        return Response({"message": "Your account was deleted."}, status=status.HTTP_200_OK)
+        response = Response({"message": "Your account was deleted."}, status=status.HTTP_200_OK)
+        return clear_refresh_cookie(response)

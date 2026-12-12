@@ -24,7 +24,7 @@ from apps.accounts.models import Contact
 from .choices import RoomType
 from .group_events import PERMISSION_TEXT, post_group_event
 from .models import ChatRoom, Participant
-from .permissions import can_add_members, group_permissions, is_group_admin
+from .permissions import require_room_member, can_add_members, group_permissions, is_group_admin
 from .utils import broadcast_room_changed
 
 INVITE_PREVIEW_MEMBER_NAMES = 5
@@ -37,6 +37,8 @@ def _truthy(value):
 
 
 def _member_group(request, pk):
+    # 404 no such chat, 403 not a member; then 404 when it isn't a group.
+    require_room_member(request.user, pk)
     return get_object_or_404(
         ChatRoom,
         pk=pk,

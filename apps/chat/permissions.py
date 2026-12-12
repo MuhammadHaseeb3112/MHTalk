@@ -98,3 +98,61 @@ def group_permissions(room):
         "send_messages_admins_only": bool(room.send_messages_admins_only),
         "add_members_admins_only": bool(room.add_members_admins_only),
     }
+
+
+# ----------------------------------------------------------------------
+# Membership guards for REST views
+# ----------------------------------------------------------------------
+# Every endpoint that takes a room or message id runs one of these first, so
+# the answer is always the same: 404 when the chat/message does not exist,
+# 403 when it exists but the caller is not a participant.
+
+ROOM_NOT_FOUND = "Chat not found."
+MESSAGE_NOT_FOUND = "Message not found."
+
+
+def _as_id(value):
+    try:
+        number = int(value)
+    except (TypeError, ValueError):
+        return None
+    return number if number > 0 else None
+
+
+def require_room_member(user, room_id):
+    """
+    Return the caller's ``Participant`` row (with ``room`` loaded) or raise
+    ``NotFound`` (no such active chat) / ``PermissionDenied`` (not a member).
+    """
+    from rest_framework.exceptions import NotFound, PermissionDenied
+
+    from .models import ChatRoom
+
+    room_id = _as_id(room_id)
+    if room_id is None or not ChatRoom.objects.filter(pk=room_id, is_active=True).exists():
+        raise NotFound(ROOM_NOT_FOUND)
+    membership = (
+        Participant.objects.select_related("room")
+        .filter(room_id=room_id, user_id=getattr(user, "pk", None))
+        .first()
+    )
+    if membership is None:
+        raise PermissionDenied(NOT_A_PARTICIPANT)
+    return membership
+
+
+def require_message_member(user, message_id):
+    """Same as ``require_room_member`` but starting from a message id."""
+    from rest_framework.exceptions import NotFound
+
+    from .models import Message
+
+    message_id = _as_id(message_id)
+    room_id = (
+        Message.objects.filter(pk=message_id).values_list("room_id", flat=True).first()
+        if message_id
+        else None
+    )
+    if room_id is None:
+        raise NotFound(MESSAGE_NOT_FOUND)
+    return require_room_member(user, room_id)

@@ -131,16 +131,36 @@ export function scheduleStatusReload() {
   statusTimer = window.setTimeout(loadStatus, 300);
 }
 
+let callsPage = 1;
+let olderCallsLoading = false;
+
 export async function loadCalls() {
   // Signed out (e.g. CallManager cleaning up while logging out): nothing to load.
   if (!getState().me) return;
   try {
-    const [calls, missed, active] = await Promise.all([callApi.history(), callApi.missed(), callApi.active().catch(() => [])]);
-    dispatch({ type: "calls/set", calls });
+    const [history, missed, active] = await Promise.all([callApi.history(1), callApi.missed(), callApi.active().catch(() => [])]);
+    callsPage = 1;
+    dispatch({ type: "calls/set", calls: history.calls, hasMore: history.hasMore });
     dispatch({ type: "calls/missed", count: Number(missed?.unseen_count || 0) });
     dispatch({ type: "calls/active", byRoom: Object.fromEntries(active.map((item) => [item.room, item])) });
   } catch {
     /* optional */
+  }
+}
+
+/** Call history is paginated: fetch the next (older) page when the list is scrolled to the end. */
+export async function loadOlderCalls() {
+  const state = getState();
+  if (!state.me || !state.callsHasMore || olderCallsLoading) return;
+  olderCallsLoading = true;
+  try {
+    const history = await callApi.history(callsPage + 1);
+    callsPage += 1;
+    dispatch({ type: "calls/append", calls: history.calls, hasMore: history.hasMore });
+  } catch {
+    /* try again on the next scroll */
+  } finally {
+    olderCallsLoading = false;
   }
 }
 

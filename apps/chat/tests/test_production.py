@@ -65,25 +65,13 @@ class DatabaseUrlTests(TestCase):
 
 
 class AuthThrottleTests(TestCase):
-    def test_login_is_rate_limited(self):
-        from unittest import mock
+    """Sign-in throttles are covered in apps/accounts/tests/test_security.py."""
 
-        from rest_framework.throttling import ScopedRateThrottle
-
+    def test_login_view_uses_ip_and_account_throttles(self):
+        from apps.accounts.throttles import LoginAccountRateThrottle, LoginRateThrottle
         from apps.accounts.views import LoginAPIView
 
-        cache.clear()
-        with mock.patch.object(LoginAPIView, "throttle_classes", [ScopedRateThrottle]), mock.patch.object(
-            ScopedRateThrottle, "THROTTLE_RATES", {"auth": "3/min"}
-        ):
-            client = APIClient()
-            codes = [
-                client.post("/api/accounts/login/", {"phone_number": "+923049999999", "password": "x"}).status_code
-                for _ in range(4)
-            ]
-        self.assertEqual(codes[-1], 429)
-        self.assertNotIn(429, codes[:3])
-        self.assertEqual(LoginAPIView.throttle_scope, "auth")
+        self.assertEqual(LoginAPIView.throttle_classes, [LoginRateThrottle, LoginAccountRateThrottle])
 
 
 class DatabaseUrlIgnoredTests(TestCase):

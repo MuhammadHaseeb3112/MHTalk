@@ -20,7 +20,8 @@ export const authApi = {
   login: (phone_number, password) =>
     api.post("accounts/login/", { phone_number, password }).then((r) => r.data),
   register: (payload) => api.post("accounts/register/", payload).then((r) => r.data),
-  logout: (refresh) => api.post("accounts/logout/", { refresh }),
+  // Revokes the HttpOnly refresh cookie on the server and deletes it.
+  logout: () => api.post("accounts/logout/", {}),
   me: () => api.get("accounts/me/").then((r) => r.data),
   updateProfile: (fields) =>
     api.patch("accounts/profile/update/", form(fields)).then((r) => r.data),
@@ -151,7 +152,9 @@ export const callApi = {
   accept: (id) => api.post(`calls/${id}/accept/`),
   reject: (id) => api.post(`calls/${id}/reject/`),
   end: (id) => api.post(`calls/${id}/end/`).then((r) => r.data),
-  history: () => api.get("calls/history/").then((r) => asList(r.data)),
+  // Paginated (30 per page, newest first): { calls, hasMore }.
+  history: (page = 1) =>
+    api.get("calls/history/", { params: { page } }).then((r) => ({ calls: asList(r.data), hasMore: Boolean(r.data?.next) })),
   active: () => api.get("calls/active/").then((r) => asList(r.data)),
   current: () => api.get("calls/current/").then((r) => asList(r.data)),
   missed: () => api.get("calls/missed/").then((r) => r.data),

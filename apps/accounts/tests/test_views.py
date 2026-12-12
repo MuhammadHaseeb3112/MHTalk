@@ -102,10 +102,15 @@ class AccountsAPIViewTestCase(APITestCase):
             response.data,
         )
 
-        self.assertIn(
+        # The refresh token never appears in the body: HttpOnly cookie only.
+        self.assertNotIn(
             "refresh",
             response.data,
         )
+        cookie = response.cookies["mhtalk_refresh"]
+        self.assertTrue(cookie["httponly"])
+        self.assertTrue(cookie["secure"])
+        self.assertEqual(cookie["samesite"], "Strict")
 
         self.assertIn(
             "user",
@@ -239,9 +244,10 @@ class AccountsAPIViewTestCase(APITestCase):
             status.HTTP_200_OK,
         )
 
-    def test_logout_requires_authentication(self):
+    def test_logout_works_with_an_expired_access_token(self):
         """
-        Logout requires authentication.
+        Logout needs no access token: it revokes the refresh token and
+        always deletes the cookie.
         """
 
         refresh = RefreshToken.for_user(self.user)
@@ -256,12 +262,13 @@ class AccountsAPIViewTestCase(APITestCase):
 
         self.assertEqual(
             response.status_code,
-            status.HTTP_401_UNAUTHORIZED,
+            status.HTTP_200_OK,
         )
+        self.assertEqual(response.cookies["mhtalk_refresh"].value, "")
 
     def test_logout_invalid_refresh_token(self):
         """
-        Invalid refresh token should fail.
+        An invalid refresh token is ignored; logout still succeeds.
         """
 
         refresh = RefreshToken.for_user(self.user)
@@ -280,5 +287,5 @@ class AccountsAPIViewTestCase(APITestCase):
 
         self.assertEqual(
             response.status_code,
-            status.HTTP_400_BAD_REQUEST,
+            status.HTTP_200_OK,  # signing out never fails; the cookie is cleared
         )
