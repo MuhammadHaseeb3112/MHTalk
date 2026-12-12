@@ -35,6 +35,8 @@ from apps.accounts.privacy import (
     viewer_from_context,
 )
 from .group_events import GROUP_EVENT_PREFIX
+from config.pagination import UNPAGED_MAX
+
 from .permissions import (
     can_add_members,
     can_edit_group_info,
@@ -452,7 +454,7 @@ class ChatRoomListAPIView(generics.ListAPIView):
         )
 
     def list(self, request, *args, **kwargs):
-        rooms = list(self.get_queryset())
+        rooms = list(self.get_queryset()[:UNPAGED_MAX])  # bounded like every list
         message_ids = [room._last_message_id for room in rooms if room._last_message_id]
         last_messages = {
             message.id: message
@@ -694,7 +696,7 @@ class SearchMessagesAPIView(APIView):
                 Q(voice_note__audio__icontains=query)
             )
             .distinct()
-            .order_by("-created_at")
+            .order_by("-created_at")[:SEARCH_RESULTS_MAX]
         )
 
         serializer = MessageSearchSerializer(
@@ -704,6 +706,10 @@ class SearchMessagesAPIView(APIView):
 
         return Response(serializer.data)
     
+
+# Upper bounds for list responses that are not paginated.
+SEARCH_RESULTS_MAX = 100  # newest matches in one chat
+STARRED_MAX = 500  # newest starred messages
 
 def guard_body_ids(request, room_key="room", message_key="message"):
     """
@@ -1410,7 +1416,7 @@ class StarredMessagesAPIView(APIView):
                 "-created_at",
             )
         )
-        messages = list(with_message_relations(messages))
+        messages = list(with_message_relations(messages)[:STARRED_MAX])
 
         serializer = MessageSerializer(
             messages,
