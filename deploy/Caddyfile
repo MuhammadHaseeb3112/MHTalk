@@ -114,7 +114,7 @@ stockpulse-pos.duckdns.org {
 edumind.publicvm.com, www.edumind.publicvm.com {
 	encode zstd gzip
 	header {
-		Strict-Transport-Security "max-age=31536000"
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
 		-Server
 	}
 	reverse_proxy edumind-web:80
