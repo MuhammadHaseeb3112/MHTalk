@@ -140,7 +140,7 @@ docker compose -f docker-compose.prod.yml --env-file .env.prod exec web python m
 
 The first build takes a few minutes. Open `https://mhtalk.duckdns.org`
 and the padlock should appear. The admin is at the secret path you set in
-`ADMIN_URL` (for example `/api/control-xxxxxxxx/`); `/admin/` answers 404 and
+`ADMIN_URL` (for example `/admin/control-xxxxxxxx/`); plain `/admin/` answers 404 and
 the API docs are off in production (`API_DOCS_ENABLED=True` makes them staff-only).
 
 ## Step 9. Check it works

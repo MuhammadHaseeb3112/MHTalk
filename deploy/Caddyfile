@@ -19,16 +19,11 @@
 		?X-Frame-Options DENY
 	}
 
-	# The Django admin is not public: it lives on a secret path under /api/
-	# (ADMIN_URL in .env.prod). The old /admin/ address answers 404.
-	@oldadmin path /admin /admin/*
-	handle @oldadmin {
-		respond "Not found" 404
-	}
-
-	# Backend: REST API (and the admin on its secret /api/... path),
-	# WebSockets (chat + call signalling), admin static files.
-	@backend path /api/* /ws/* /static/*
+	# Backend: REST API, WebSockets (chat + call signalling), the Django
+	# admin and its static files. The admin is not public: Django serves it
+	# only on the secret ADMIN_URL path (e.g. /admin/<secret>/ or
+	# /api/<secret>/); every other /admin/... address answers 404.
+	@backend path /api/* /ws/* /admin/* /static/*
 	handle @backend {
 		reverse_proxy web:8000 {
 			flush_interval -1

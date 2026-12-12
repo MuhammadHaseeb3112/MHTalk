@@ -423,7 +423,7 @@ MHTALK_PUSH_INLINE = False
 # Admin and API docs exposure
 # ----------------------------------------------------------------------
 # Django admin path. Production must use a hard-to-guess value, e.g.
-# ADMIN_URL=api/control-8f2k1x9q/  (keep it under api/ so the proxy forwards it).
+# ADMIN_URL=admin/control-8f2k1x9q/  (under admin/ or api/: the proxy forwards both).
 # An empty value turns the admin off.
 ADMIN_URL = config("ADMIN_URL", default="admin/")
 # Optional comma-separated IPs/CIDRs allowed to open the admin (empty = any).

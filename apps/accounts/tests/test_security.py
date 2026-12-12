@@ -195,6 +195,13 @@ class AdminAndDocsExposureTests(TestCase):
             self.assertEqual(client.get("/admin/").status_code, 404)
             self.assertEqual(client.get("/api/control-x7k2/").status_code, 302)  # to its login page
 
+    def test_admin_on_secret_path_under_admin(self):
+        with urls_with(ADMIN_URL="admin/mhtalk-x7k2/"):
+            client = APIClient()
+            self.assertEqual(client.get("/admin/").status_code, 404)
+            self.assertEqual(client.get("/admin/login/").status_code, 404)
+            self.assertEqual(client.get("/admin/mhtalk-x7k2/").status_code, 302)  # to its login page
+
     def test_admin_can_be_switched_off(self):
         with urls_with(ADMIN_URL=""):
             self.assertEqual(APIClient().get("/admin/").status_code, 404)
