@@ -1,4 +1,5 @@
 import { Component } from "react";
+import { reportError } from "../../services/monitoring";
 
 const CHUNK_ERROR = /dynamically imported module|Loading chunk|Importing a module script failed|error loading dynamically/i;
 const RELOAD_KEY = "mhtalk_chunk_reload_at";
@@ -31,7 +32,8 @@ export default class AppErrorBoundary extends Component {
     return { error };
   }
 
-  componentDidCatch(error) {
+  componentDidCatch(error, info) {
+    reportError(error, { componentStack: info?.componentStack });
     const message = String(error?.message || error);
     let last = 0;
     try {

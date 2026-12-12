@@ -27,6 +27,10 @@ services:
       MARKETHUB_DOMAIN: ${MARKETHUB_DOMAIN:-markethub.localhost}
       # Fourth site: Advanced Blog System demo (own stack, joins "edge" as blog-web).
       BLOG_DOMAIN: ${BLOG_DOMAIN:-blog.localhost}
+      # Only when uploads live in object storage (USE_S3_MEDIA=True): the
+      # storage origin, e.g. https://<namespace>.compat.objectstorage.me-dubai-1.oraclecloud.com
+      # Empty (default) leaves the Content-Security-Policy exactly as before.
+      MEDIA_ORIGIN: ${MEDIA_ORIGIN:-}
     networks:
       - default
       - edge
@@ -63,9 +67,10 @@ services:
       redis:
         condition: service_healthy
 
-  # Periodic jobs. Same image as "web" but without its entrypoint (no
-  # migrations, no uvicorn): every 5 minutes it deletes disappeared messages
-  # (and their files) and view once media every recipient has opened.
+  # Background jobs. Same image as "web" but without its entrypoint (no
+  # migrations, no uvicorn): makes photo/video thumbnails a few seconds after
+  # upload, and every 5 minutes deletes disappeared messages (and their
+  # files) and view once media every recipient has opened.
   scheduler:
     build:
       context: .
@@ -78,13 +83,9 @@ services:
       MEDIA_ROOT: /app/media
     volumes:
       - media:/app/media
-    entrypoint: ["sh", "-c"]
-    command:
-      - |
-        while true; do
-          python manage.py purge_expired_messages || echo "purge_expired_messages failed"
-          sleep 300
-        done
+    # One long-running process: thumbnails every 10 s, expiry purge every
+    # 5 min (apps/chat/management/commands/scheduler.py).
+    entrypoint: ["python", "manage.py", "scheduler"]
     healthcheck:
       disable: true
     depends_on:

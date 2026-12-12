@@ -167,7 +167,9 @@ class MessagePushTests(TestCase):
         endpoint, payload = payloads[0]
         self.assertEqual(endpoint, self.bob_sub.endpoint)
         self.assertEqual(payload["title"], "Alice")
-        self.assertEqual(payload["body"], "hello bob")
+        # Private chat: who it is from, never the message text.
+        self.assertEqual(payload["body"], "New message")
+        self.assertNotIn("hello bob", json.dumps(payload))
         self.assertEqual(payload["room_id"], self.room.id)
         self.assertEqual(payload["tag"], f"room-{self.room.id}")
         self.assertEqual(payload["url"], f"/?room={self.room.id}")
@@ -366,3 +368,47 @@ class FeatureMessagePushTests(TestCase):
         self.assertEqual(payload["type"], "call")
         self.assertEqual(payload["title"], "Lunch club")
         self.assertEqual(payload["body"], "Incoming group video call from Alice")
+
+
+class PushBatchingTests(TestCase):
+    """A burst of messages in one chat = one push now + one summary later."""
+
+    def setUp(self):
+        from django.core.cache import cache
+
+        from apps.chat.choices import RoomType
+        from apps.chat.models import ChatRoom, Participant
+        from apps.notifications.models import PushSubscription
+
+        cache.clear()
+        self.alice = User.objects.create_user(phone_number="+923000091001", password="x")
+        self.bob = User.objects.create_user(phone_number="+923000091002", password="x")
+        self.room = ChatRoom.objects.create(created_by=self.alice, room_type=RoomType.PRIVATE)
+        Participant.objects.create(room=self.room, user=self.alice)
+        Participant.objects.create(room=self.room, user=self.bob)
+        PushSubscription.objects.create(user=self.bob, endpoint="https://push.example/bob", p256dh="k", auth="a")
+
+    def test_burst_is_batched_and_muted_chat_is_silent(self):
+        from apps.chat.models import Message, Participant
+        from apps.notifications import push
+
+        sent, timers = [], []
+        with self.settings(MHTALK_PUSH_BATCH_SECONDS=4, VAPID_PUBLIC_KEY="p", VAPID_PRIVATE_KEY="k"), \
+                mock.patch.object(push, "_deliver", side_effect=lambda subs, payload_for, *a, **k: sent.append(
+                    [payload_for(sub) for sub in subs]) or len(subs)), \
+                mock.patch.object(push, "_later", side_effect=lambda seconds, func, *args: timers.append((func, args))):
+            for index in range(5):
+                message = Message.objects.create(room=self.room, sender=self.alice, content=f"secret {index}")
+                push._send_message_pushes(message.pk, ())
+            self.assertEqual(len(sent), 1)  # only the first message right away
+            self.assertEqual(len(timers), 1)  # one summary scheduled for the rest
+            func, args = timers[0]
+            func(*args)
+            self.assertEqual(len(sent), 2)
+            self.assertEqual(sent[1][0]["body"], "5 new messages")
+            self.assertNotIn("secret", json.dumps(sent))
+
+            Participant.objects.filter(room=self.room, user=self.bob).update(is_muted=True, muted_until=None)
+            message = Message.objects.create(room=self.room, sender=self.alice, content="muted")
+            push._send_message_pushes(message.pk, ())
+            self.assertEqual(len(sent), 2)

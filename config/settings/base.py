@@ -5,7 +5,6 @@ from decouple import config
 
 
 from urllib.parse import parse_qs, unquote, urlparse
-import os
 
 
 # Build paths inside the project like this: BASE_DIR / 'subdir'.
@@ -57,6 +56,8 @@ INSTALLED_APPS = [
 ]
 
 MIDDLEWARE = [
+    # First, so every log line of the request carries its X-Request-ID.
+    'config.observability.RequestIDMiddleware',
     'django.middleware.security.SecurityMiddleware',
     # Serves /static/ (admin, API docs) efficiently from the app itself.
     'whitenoise.middleware.WhiteNoiseMiddleware',
@@ -171,7 +172,7 @@ REST_FRAMEWORK = {
     "DEFAULT_PERMISSION_CLASSES": (
         "rest_framework.permissions.IsAuthenticated",
     ),
-    
+
     "DEFAULT_SCHEMA_CLASS": "drf_spectacular.openapi.AutoSchema",
 
     # Bounded lists: ?page_size= is capped at 100 (see config/pagination.py).
@@ -294,6 +295,8 @@ CORS_ALLOWED_ORIGINS = config(
 )
 # A frontend on another origin sends the refresh cookie with credentials.
 CORS_ALLOW_CREDENTIALS = True
+# Response headers the browser app may read (pagination cursors, request IDs).
+CORS_EXPOSE_HEADERS = ["X-Has-More", "X-Next-Cursor", "X-Truncated", "X-Request-ID"]
 
 CSRF_TRUSTED_ORIGINS = config(
     "CSRF_TRUSTED_ORIGINS",
@@ -312,25 +315,40 @@ MHTALK_TURN_URLS = config(
 MHTALK_TURN_SECRET = config("TURN_SECRET", default="")
 MHTALK_TURN_USERNAME = config("TURN_USERNAME", default="")
 MHTALK_TURN_PASSWORD = config("TURN_PASSWORD", default="")
-MHTALK_TURN_TTL_SECONDS = config("TURN_TTL_SECONDS", default=86400, cast=int)
+# TURN credentials expire after this many seconds (time-limited HMAC).
+MHTALK_TURN_TTL_SECONDS = config("TURN_TTL_SECONDS", default=21600, cast=int)
+# Second TURN service used when ours is down (e.g. Metered / Cloudflare free tier).
+MHTALK_TURN_FALLBACK_URLS = config(
+    "TURN_FALLBACK_URLS",
+    default="",
+    cast=lambda v: [url.strip() for url in v.split(",") if url.strip()],
+)
+MHTALK_TURN_FALLBACK_USERNAME = config("TURN_FALLBACK_USERNAME", default="")
+# Check that our TURN server answers before offering it (cached 60 s).
+MHTALK_TURN_PROBE = config("TURN_PROBE", default=True, cast=bool)
+MHTALK_TURN_FALLBACK_PASSWORD = config("TURN_FALLBACK_PASSWORD", default="")
 
-LOGGING = {
-    "version": 1,
-    "disable_existing_loggers": False,
-    "formatters": {
-        "plain": {"format": "%(asctime)s %(levelname)s %(name)s: %(message)s"},
-    },
-    "handlers": {
-        "console": {"class": "logging.StreamHandler", "formatter": "plain"},
-    },
-    "root": {"handlers": ["console"], "level": config("LOG_LEVEL", default="INFO")},
-    "loggers": {
-        "django.db.backends": {"level": "WARNING"},
-        # 4xx responses are normal client errors, not server problems.
-        "django.request": {"level": "ERROR"},
-        "daphne": {"level": "WARNING"},
-    },
-}
+# Structured logs with a request ID (config/observability.py).
+# LOG_FORMAT=json in production (one JSON object per line), plain locally.
+from config.observability import init_sentry, logging_config  # noqa: E402
+
+LOGGING = logging_config(
+    log_format=config("LOG_FORMAT", default="plain"),
+    level=config("LOG_LEVEL", default="INFO"),
+)
+
+# Error tracking: off until SENTRY_DSN is set (backend) / SENTRY_FRONTEND_DSN
+# (browser, sent through the same-origin tunnel /api/monitoring/errors/).
+SENTRY_DSN = config("SENTRY_DSN", default="")
+SENTRY_FRONTEND_DSN = config("SENTRY_FRONTEND_DSN", default="")
+SENTRY_ENVIRONMENT = config("SENTRY_ENVIRONMENT", default="production")
+APP_RELEASE = config("APP_RELEASE", default="")
+init_sentry(
+    SENTRY_DSN,
+    environment=SENTRY_ENVIRONMENT,
+    release=APP_RELEASE,
+    traces_sample_rate=config("SENTRY_TRACES_SAMPLE_RATE", default=0.0, cast=float),
+)
 
 
 # Internationalization
@@ -359,7 +377,8 @@ STORAGES = {
     "staticfiles": {"BACKEND": "whitenoise.storage.CompressedStaticFilesStorage"},
 }
 
-# Optional: keep uploads in S3-compatible object storage (Cloudflare R2,
+# Optional: keep uploads in S3-compatible object storage (Oracle Object
+# Storage, Cloudflare R2,
 # Backblaze B2, AWS S3...) instead of the server disk. Needs
 # ``pip install django-storages[s3]`` (listed in requirements/production.txt).
 if config("USE_S3_MEDIA", default=False, cast=bool):
@@ -372,7 +391,14 @@ if config("USE_S3_MEDIA", default=False, cast=bool):
             "secret_key": config("S3_SECRET_KEY"),
             "region_name": config("S3_REGION", default="auto"),
             "custom_domain": config("S3_PUBLIC_DOMAIN", default="") or None,
+            # Private bucket + signed URLs: every file link carries a signature
+            # that expires (S3_URL_EXPIRE seconds), so a leaked link stops working.
             "querystring_auth": config("S3_SIGNED_URLS", default=True, cast=bool),
+            "querystring_expire": config("S3_URL_EXPIRE", default=3600, cast=int),
+            # Oracle Object Storage's S3 API needs path-style addressing + SigV4.
+            "addressing_style": config("S3_ADDRESSING_STYLE", default="path"),
+            "signature_version": "s3v4",
+            "default_acl": None,
             "file_overwrite": False,
         },
     }
@@ -396,6 +422,10 @@ MHTALK_MAX_PINNED_MESSAGES = 3
 
 # Largest photo / video / document a chat message may carry (Caddy allows 110 MB).
 CHAT_MAX_UPLOAD_MB = config("CHAT_MAX_UPLOAD_MB", default=100, cast=int)
+# Per-kind upload limits (apps/chat/media.py checks the real file type).
+MEDIA_MAX_IMAGE_MB = config("MEDIA_MAX_IMAGE_MB", default=16, cast=int)
+MEDIA_MAX_VIDEO_MB = config("MEDIA_MAX_VIDEO_MB", default=100, cast=int)
+MEDIA_MAX_AUDIO_MB = config("MEDIA_MAX_AUDIO_MB", default=25, cast=int)
 
 # MHTalk AI (assistant chat). Leave the key empty to turn it off.
 # Providers: gemini (free key, default), groq (free key), openai, anthropic.
@@ -417,6 +447,8 @@ VAPID_PRIVATE_KEY = config("VAPID_PRIVATE_KEY", default="")
 VAPID_SUBJECT = config("VAPID_SUBJECT", default="mailto:admin@example.com")
 # Run push jobs synchronously (tests only).
 MHTALK_PUSH_INLINE = False
+# Bursts of messages in one chat become a single "N new messages" push.
+MHTALK_PUSH_BATCH_SECONDS = config("PUSH_BATCH_SECONDS", default=4, cast=float)
 
 
 # ----------------------------------------------------------------------

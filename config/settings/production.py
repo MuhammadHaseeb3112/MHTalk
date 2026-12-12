@@ -52,6 +52,18 @@ ADMIN_URL = config("ADMIN_URL", default="")
 API_DOCS_ENABLED = config("API_DOCS_ENABLED", default=False, cast=bool)
 
 STATIC_ROOT = BASE_DIR / "staticfiles"
+# Hashed file names (admin.4f2c1a.css): WhiteNoise serves them with
+# "Cache-Control: max-age=315360000, immutable", compressed.
+STORAGES = {
+    **STORAGES,  # noqa: F405
+    "staticfiles": {"BACKEND": "whitenoise.storage.CompressedManifestStaticFilesStorage"},
+}
+
+# One JSON object per log line in production (LOG_FORMAT=plain to read by eye).
+LOGGING = logging_config(  # noqa: F405
+    log_format=config("LOG_FORMAT", default="json"),
+    level=config("LOG_LEVEL", default="INFO"),
+)
 
 # PostgreSQL connection pool (psycopg_pool), one per server process. Total
 # connections = WEB_CONCURRENCY x DB_POOL_MAX_SIZE; keep it below the
@@ -66,10 +78,14 @@ def enable_db_pool(database):
         "min_size": 1,
         "max_size": DB_POOL_MAX_SIZE,
         "timeout": 15,  # seconds a request waits for a free connection
-        "max_idle": 300,
+        "max_idle": 300,  # close connections idle for 5 minutes
+        "max_lifetime": 1800,  # replace every connection after 30 minutes
     }
     database["CONN_MAX_AGE"] = 0  # the pool owns connection reuse
-    database["CONN_HEALTH_CHECKS"] = False
+    # With a pool, Django turns this into check=ConnectionPool.check_connection:
+    # every connection is tested when a request takes it, so one killed by a
+    # database restart is replaced instead of failing the request.
+    database["CONN_HEALTH_CHECKS"] = True
 
 
 enable_db_pool(DATABASES["default"])

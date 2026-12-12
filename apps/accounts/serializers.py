@@ -28,9 +28,12 @@ class ProfileSerializer(serializers.ModelSerializer):
     def validate_profile_picture(self, value):
         if value is None:
             return value
-        content_type = str(getattr(value, "content_type", "") or "").lower()
-        if content_type and not content_type.startswith("image/"):
-            raise serializers.ValidationError("Upload an image file.")
+        from apps.chat.media import IMAGE, validate_upload
+
+        try:
+            validate_upload(value, IMAGE)
+        except serializers.ValidationError as exc:
+            raise serializers.ValidationError("Upload an image file.") from exc
         if getattr(value, "size", 0) > self.MAX_PICTURE_BYTES:
             raise serializers.ValidationError("Profile photos must be 5 MB or smaller.")
         return value
@@ -142,7 +145,7 @@ class UserRegistrationSerializer(serializers.ModelSerializer):
             )
 
         return value
-    
+
     def validate_password(self, value):
         """
         Validate password using Django's built-in validators.
@@ -151,10 +154,10 @@ class UserRegistrationSerializer(serializers.ModelSerializer):
         try:
             validate_password(value)
         except ValidationError as e:
-            raise serializers.ValidationError(e.messages)
+            raise serializers.ValidationError(e.messages) from e
 
         return value
-    
+
     def create(self, validated_data):
         """
         Create and return a new user.
@@ -170,7 +173,7 @@ class UserRegistrationSerializer(serializers.ModelSerializer):
             Profile.objects.filter(user=user).update(display_name=display_name)
             user.refresh_from_db()
         return user
-    
+
 
 class LoginSerializer(serializers.Serializer):
     """
@@ -218,7 +221,7 @@ class LoginSerializer(serializers.Serializer):
         attrs["user"] = user
 
         return attrs
-    
+
 class LogoutSerializer(serializers.Serializer):
     refresh = serializers.CharField()
 

@@ -14,16 +14,27 @@ subscriptions the push service reports as gone (404/410) are deleted.
 
 Only users with no open inbox socket (``Profile.active_connections == 0``)
 are pushed: anyone with a tab open already gets the in-app / desktop
-notification, so this avoids duplicates.
+notification, so this avoids duplicates. Muted chats are never pushed.
+
+Privacy: a push for a private (1:1) chat never contains the message text,
+only who it is from ("New message"). Group pushes show "Name: text" unless
+the device turned previews off.
+
+Batching: the first message of a burst is pushed at once; further messages
+in the same chat within ``MHTALK_PUSH_BATCH_SECONDS`` are counted (in Redis,
+so all workers share the count) and sent as one "N new messages" push at the
+end of the window, replacing the earlier notification (same ``tag``).
 """
 
 import json
 import logging
+import threading
 from concurrent.futures import ThreadPoolExecutor
 from functools import lru_cache
 from threading import Lock
 
 from django.conf import settings
+from django.core.cache import cache
 from django.db import connections, transaction
 from django.db.models import Q
 from django.utils import timezone
@@ -270,19 +281,24 @@ def _send_message_pushes(message_id, hidden_user_ids):
 
     content = message.content or ""
     call_id = None
+    # What a private-chat push may say: never the message text itself.
+    private_body = "New message"
     if content.startswith(CALL_EVENT_PREFIX):
         event = _special_payload(content)
         if event.get("answered_at"):
             return 0  # finished call: the card is informational, no alert
         video = str(event.get("call_type", "")).upper() == "VIDEO"
         text = "📞 Missed video call" if video else "📞 Missed voice call"
+        private_body = text
         call_id = event.get("call_id")
     elif content.startswith(STATUS_REACTION_PREFIX):
         event = _special_payload(content)
         if event.get("text"):
             text = f"Replied to your status: {event['text']}"
+            private_body = "Replied to your status"
         else:
             text = f"Reacted {event.get('emoji', '')} to your status".replace("  ", " ")
+            private_body = text
     elif content.startswith("__MHTALK_GIF__:"):
         text = "GIF"
     elif content.startswith("__MHTALK_"):
@@ -313,9 +329,89 @@ def _send_message_pushes(message_id, hidden_user_ids):
         sender_name = names.get(subscription.user_id) or message.sender.phone_number
         if is_group:
             return {**base, "title": room.name or "Group", "body": _truncate(f"{sender_name}: {text}")}
-        return {**base, "title": sender_name, "body": _truncate(text)}
+        # Private chat: who it is from, never what it says.
+        return {**base, "title": sender_name, "body": private_body}
 
-    return _deliver(subscriptions, payload_for, MESSAGE_TTL_SECONDS, urgency="high")
+    def summary_for(subscription, count):
+        base = {
+            "type": "message",
+            "room_id": room.pk,
+            "tag": f"room-{room.pk}",
+            "url": f"/?room={room.pk}",
+            "icon": ICON_URL,
+            "badge": BADGE_URL,
+        }
+        if not subscription.show_previews:
+            return {**base, "title": "MHTalk", "body": f"{count} new messages"}
+        title = (room.name or "Group") if is_group else (names.get(subscription.user_id) or message.sender.phone_number)
+        return {**base, "title": title, "body": f"{count} new messages"}
+
+    return _batched_delivery(room.pk, subscriptions, payload_for, summary_for)
+
+
+# ---------------------------------------------------------------- batching
+
+def _batch_window():
+    return float(getattr(settings, "MHTALK_PUSH_BATCH_SECONDS", 0) or 0)
+
+
+def _batched_delivery(room_id, subscriptions, payload_for, summary_for):
+    """Push now if this is the first message of a burst, else count it for one summary push."""
+    window = _batch_window()
+    if window <= 0:
+        return _deliver(subscriptions, payload_for, MESSAGE_TTL_SECONDS, urgency="high")
+    by_user = {}
+    for subscription in subscriptions:
+        by_user.setdefault(subscription.user_id, []).append(subscription)
+    now_subscriptions = []
+    for user_id, user_subscriptions in by_user.items():
+        key = f"push:burst:{user_id}:{room_id}"
+        if cache.add(key, 0, timeout=int(window) + 60):
+            now_subscriptions += user_subscriptions  # first message: right away
+            continue
+        try:
+            cache.incr(key)
+        except ValueError:  # expired between add() and incr()
+            cache.add(key, 0, timeout=int(window) + 60)
+            now_subscriptions += user_subscriptions
+            continue
+        if cache.add(f"{key}:flush", 1, timeout=int(window) + 60):
+            _later(window, _flush_burst, key, [sub.pk for sub in user_subscriptions], summary_for)
+    return _deliver(now_subscriptions, payload_for, MESSAGE_TTL_SECONDS, urgency="high") if now_subscriptions else 0
+
+
+def _flush_burst(key, subscription_ids, summary_for):
+    """End of the window: one "N new messages" push for everything held back."""
+    from .models import PushSubscription
+
+    count = cache.get(key) or 0
+    cache.delete_many([key, f"{key}:flush"])
+    if count <= 0:
+        return 0
+    subscriptions = list(PushSubscription.objects.filter(pk__in=subscription_ids))
+    user_ids = {subscription.user_id for subscription in subscriptions}
+    offline = set(_offline_user_ids(list(user_ids)))
+    subscriptions = [subscription for subscription in subscriptions if subscription.user_id in offline]
+    if not subscriptions:
+        return 0
+    # +1: the first message of the burst was already pushed and is replaced.
+    return _deliver(
+        subscriptions, lambda subscription: summary_for(subscription, count + 1), MESSAGE_TTL_SECONDS, urgency="high"
+    )
+
+
+def _later(seconds, func, *args):
+    def job():
+        try:
+            func(*args)
+        except Exception:
+            logger.exception("Batched web push failed")
+        finally:
+            connections.close_all()
+
+    timer = threading.Timer(seconds, job)
+    timer.daemon = True
+    timer.start()
 
 
 def _send_call_pushes(call_id, recipient_ids):

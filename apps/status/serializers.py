@@ -1,4 +1,3 @@
-from django.utils import timezone
 from drf_spectacular.utils import extend_schema_field
 from rest_framework import serializers
 
@@ -8,7 +7,7 @@ from .models import (
     Status,
     StatusView,
     StatusPrivacy,
-    
+
 )
 
 from .choices import (
@@ -73,6 +72,7 @@ class StatusSerializer(serializers.ModelSerializer):
             "status_type",
             "content",
             "media",
+            "thumbnail",
             "background_color",
             "text_color",
             "views_count",
@@ -188,24 +188,19 @@ class UploadStatusSerializer(serializers.ModelSerializer):
                     "media": "Status media must be 50 MB or smaller."
                 })
 
-            filename = media.name.lower()
-            content_type = str(getattr(media, "content_type", "") or "").lower()
+            from apps.chat.media import IMAGE, VIDEO, validate_upload
 
             if status_type == StatusType.IMAGE:
-                if not filename.endswith(
-                    (".jpg", ".jpeg", ".png", ".webp", ".gif")
-                ) or (content_type and not content_type.startswith("image/")):
-                    raise serializers.ValidationError({
-                        "media": "Upload a valid image file."
-                    })
+                try:
+                    validate_upload(media, IMAGE)
+                except serializers.ValidationError as exc:
+                    raise serializers.ValidationError({"media": "Upload a valid image file."}) from exc
 
             elif status_type == StatusType.VIDEO:
-                if not filename.endswith(
-                    (".mp4", ".mov", ".webm", ".m4v")
-                ) or (content_type and not content_type.startswith("video/")):
-                    raise serializers.ValidationError({
-                        "media": "Upload a valid video file."
-                    })
+                try:
+                    validate_upload(media, VIDEO)
+                except serializers.ValidationError as exc:
+                    raise serializers.ValidationError({"media": "Upload a valid video file."}) from exc
                 if trim_end is not None:
                     from apps.chat.video_trim import trim_upload
 
@@ -252,7 +247,7 @@ class UploadStatusSerializer(serializers.ModelSerializer):
 # Update Status Privacy
 # ==========================================================
 
-from django.contrib.auth import get_user_model
+from django.contrib.auth import get_user_model  # noqa: E402
 
 User = get_user_model()
 
@@ -344,7 +339,7 @@ class StatusPrivacySerializer(serializers.Serializer):
         )
 
         return status
-    
+
 
 
 class StatusItemSerializer(serializers.ModelSerializer):

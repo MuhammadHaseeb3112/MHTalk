@@ -60,6 +60,7 @@ class AttachmentSerializerTest(TestCase):
             {
                 "id",
                 "file",
+                "thumbnail",
                 "file_name",
                 "file_size",
                 "mime_type",
@@ -605,4 +606,4 @@ class ChatRoomDetailSerializerTest(TestCase):
         self.assertEqual(
             serializer.data["name"],
             "Office",
-        )
+        )

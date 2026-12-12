@@ -123,7 +123,13 @@ export default function Lightbox({ items, startIndex = 0, nameOf, onClose, onFor
             const itemKind = attachmentKind(item.attachment);
             return (
               <button key={`${item.message.id}-${item.attachment.id}`} type="button" className={itemIndex === index ? "is-active" : ""} onClick={() => setIndex(itemIndex)} aria-label={`Show item ${itemIndex + 1}`}>
-                {itemKind === "video" ? <video src={`${mediaUrl(item.attachment.file)}#t=0.1`} muted preload="metadata" /> : <img src={mediaUrl(item.attachment.file)} alt="" loading="lazy" />}
+                {item.attachment.thumbnail ? (
+                  <img src={mediaUrl(item.attachment.thumbnail)} alt="" loading="lazy" />
+                ) : itemKind === "video" ? (
+                  <video src={`${mediaUrl(item.attachment.file)}#t=0.1`} muted preload="metadata" />
+                ) : (
+                  <img src={mediaUrl(item.attachment.file)} alt="" loading="lazy" />
+                )}
               </button>
             );
           })}

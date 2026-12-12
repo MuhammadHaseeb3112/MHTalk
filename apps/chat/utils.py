@@ -301,7 +301,7 @@ def _delete_unreferenced_files(paths):
         if not path:
             continue
         still_used = (
-            Attachment.objects.filter(file=path).exists()
+            Attachment.objects.filter(Q(file=path) | Q(thumbnail=path)).exists()
             or VoiceNote.objects.filter(audio=path).exists()
         )
         if still_used:
@@ -339,9 +339,12 @@ def soft_delete_messages_for_everyone(messages):
     )
     updated_ids = [record.id for record in records]
     if updated_ids:
-        file_paths = list(
-            Attachment.objects.filter(message_id__in=updated_ids).values_list("file", flat=True)
-        ) + list(
+        file_paths = [
+            path
+            for row in Attachment.objects.filter(message_id__in=updated_ids).values_list("file", "thumbnail")
+            for path in row
+            if path
+        ] + list(
             VoiceNote.objects.filter(message_id__in=updated_ids).values_list("audio", flat=True)
         )
         Attachment.objects.filter(message_id__in=updated_ids).delete()

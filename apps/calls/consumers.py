@@ -148,7 +148,7 @@ class CallConsumer(AsyncJsonWebsocketConsumer):
             room_id=self.room_id,
             user_id=user_id,
         ).exists()
-    
+
     @database_sync_to_async
     def is_call_active(
         self,
@@ -164,7 +164,7 @@ class CallConsumer(AsyncJsonWebsocketConsumer):
                 CallStatus.ONGOING,
             ),
         ).exists()
-    
+
     @database_sync_to_async
     def mark_left(
         self,
@@ -307,13 +307,13 @@ class CallConsumer(AsyncJsonWebsocketConsumer):
                 "Something went wrong.",
             )
 
-    
+
 
     async def handle_mute(
         self,
         data,
     ):
-        
+
         call_id = await self.validate_call(data)
 
         if call_id is None:
@@ -492,7 +492,7 @@ class CallConsumer(AsyncJsonWebsocketConsumer):
 
         if call_id is None:
             return
-        
+
         if camera not in (
             "front",
             "rear",
@@ -722,12 +722,12 @@ class CallConsumer(AsyncJsonWebsocketConsumer):
         self,
         data,
     ):
-        
+
         call_id = await self.validate_call(data)
 
         if call_id is None:
             return
-        
+
         logger.info(
             "User %s started call %s in room %s",
             self.user.id,
@@ -746,7 +746,7 @@ class CallConsumer(AsyncJsonWebsocketConsumer):
             )
 
             return
-        
+
 
         await self.relay(
             "incoming_call",
@@ -846,7 +846,7 @@ class CallConsumer(AsyncJsonWebsocketConsumer):
         self,
         data,
     ):
-        
+
         call_id = await self.validate_call(data)
 
         if call_id is None:
@@ -915,8 +915,8 @@ class CallConsumer(AsyncJsonWebsocketConsumer):
         self,
         data,
     ):
-        
-        
+
+
         call_id = await self.validate_call(
             data,
         )
@@ -958,7 +958,7 @@ class CallConsumer(AsyncJsonWebsocketConsumer):
         self,
         data,
     ):
-        
+
 
         call_id = await self.validate_call(
             data,
@@ -1036,7 +1036,7 @@ class CallConsumer(AsyncJsonWebsocketConsumer):
                     f"Missing {field}.",
                 )
                 return
-            
+
         await self.send_to_user(
             target,
             "ice_candidate",
@@ -1077,17 +1077,17 @@ class CallConsumer(AsyncJsonWebsocketConsumer):
             )
 
             return
-        
+
         await self.mark_call_busy(
             call_id,
         )
-        
+
         await database_sync_to_async(
             cancel_ring_timeout,
         )(
             call_id,
         )
-        
+
         await self.send_to_user(
             target,
             "busy",
@@ -1128,7 +1128,7 @@ class CallConsumer(AsyncJsonWebsocketConsumer):
         payload: dict,
         pair_check: bool = False,
     ):
-        
+
         try:
 
             user_id = int(user_id)

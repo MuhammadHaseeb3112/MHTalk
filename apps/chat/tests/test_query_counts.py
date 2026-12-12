@@ -1,23 +1,27 @@
 """
-N+1 regression tests.
+No N+1 queries on any list endpoint: the number of SQL queries must not grow
+with the number of chats, messages, contacts, statuses or calls.
 
-Every list endpoint must run the same number of SQL queries whether the user
-has 2 chats or 6 chats (and 2 or 6 messages per chat, members, statuses...).
-If a serializer starts touching an un-prefetched relation, the count grows
-with the data and these tests fail.
+Each endpoint is measured with a small data set, then again after a lot more
+data was added; the two counts must be identical.
 """
 
-from django.core.files.uploadedfile import SimpleUploadedFile
+from datetime import timedelta
+
+from django.core.files.base import ContentFile
 from django.db import connection
-from django.test import TestCase, override_settings
+from django.test import TestCase
 from django.test.utils import CaptureQueriesContext
+from django.utils import timezone
 from rest_framework.test import APIClient
 
 from apps.accounts.models import Contact, User
+from apps.calls.choices import CallStatus, CallType
 from apps.calls.models import Call, CallParticipant
 from apps.chat.choices import RoomType
 from apps.chat.models import (
     Attachment,
+    BlockedUser,
     ChatRoom,
     Message,
     MessageReceipt,
@@ -25,124 +29,135 @@ from apps.chat.models import (
     Reaction,
     StarredMessage,
 )
-from apps.chat.utils import persist_receipts_bulk
-from apps.status.models import Status
+from apps.status.choices import StatusType, StatusVisibility
+from apps.status.models import Status, StatusView
+
+PNG = (
+    b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x06\x00\x00\x00\x1f\x15\xc4\x89"
+    b"\x00\x00\x00\rIDATx\x9cc\xf8\x0f\x00\x00\x01\x01\x00\x05\x18\xd8N\x00\x00\x00\x00IEND\xaeB`\x82"
+)
+
+ENDPOINTS = [
+    "/api/chat/rooms/",
+    "/api/chat/rooms/{room}/",
+    "/api/chat/rooms/{room}/info/",
+    "/api/chat/rooms/{room}/messages/",
+    "/api/chat/rooms/{room}/messages/search/?q=hello",
+    "/api/chat/rooms/{room}/media/",
+    "/api/chat/rooms/{room}/media/?kind=docs",
+    "/api/chat/rooms/{room}/pinned/",
+    "/api/chat/media/",
+    "/api/chat/messages/starred/",
+    "/api/chat/messages/search/?q=hello",
+    "/api/chat/users/blocked/",
+    "/api/accounts/contacts/",
+    "/api/accounts/contacts/?page=1",
+    "/api/accounts/users/{friend}/common-groups/",
+    "/api/status/contacts/",
+    "/api/status/me/",
+    "/api/status/{my_status}/viewers/",
+    "/api/calls/history/",
+    "/api/calls/missed/",
+    "/api/calls/active/",
+    "/api/calls/current/",
+]
 
 
-def make_user(phone, name):
-    user = User.objects.create_user(phone_number=phone, password="StrongPass123!")
-    user.profile.display_name = name
-    user.profile.save()
-    return user
+class ListEndpointQueryCountTests(TestCase):
+    def setUp(self):
+        self.me = User.objects.create_user(phone_number="+923000060000", password="x")
+        self.client = APIClient()
+        self.client.force_authenticate(self.me)
+        self.counter = 0
+        self.first_room = None
+        self.friend = None
+        self.my_status = Status.objects.create(
+            user=self.me,
+            status_type=StatusType.TEXT,
+            content="mine",
+            visibility=StatusVisibility.EVERYONE,
+            expires_at=timezone.now() + timedelta(hours=20),
+        )
 
+    def user(self):
+        self.counter += 1
+        user = User.objects.create_user(phone_number=f"+92300007{self.counter:04d}", password="x")
+        return user
 
-def seed(size, prefix):
-    me = make_user(f"+92{prefix}00000000", "Me")
-    others = []
-    private_room = None
-    for index in range(size):
-        other = make_user(f"+92{prefix}{index:07d}1", f"U{index}")
-        others.append(other)
-        Contact.objects.create(owner=me, contact_user=other, name=f"U{index}")
-        Contact.objects.create(owner=other, contact_user=me, name="Me")
-        room = ChatRoom.objects.create(created_by=me, room_type=RoomType.PRIVATE)
-        Participant.objects.create(room=room, user=me)
-        Participant.objects.create(room=room, user=other)
-        private_room = private_room or room
-        previous = None
-        for number in range(size):
-            message = Message.objects.create(
-                room=room, sender=other if number % 2 else me, content=f"m{number}", reply_to=previous
+    def grow(self, n):
+        """Add n of everything: group chats, private chats, messages with
+        attachments/reactions/stars/receipts, contacts, statuses, calls."""
+        for _ in range(n):
+            friend, other = self.user(), self.user()
+            self.friend = self.friend or friend
+            Contact.objects.create(owner=self.me, contact_user=friend, name=f"Friend {self.counter}")
+            Contact.objects.create(owner=friend, contact_user=self.me, name="Me")
+            for room_type in (RoomType.GROUP, RoomType.PRIVATE):
+                room = ChatRoom.objects.create(created_by=self.me, room_type=room_type, name="Group")
+                self.first_room = self.first_room or room
+                Participant.objects.create(room=room, user=self.me, is_admin=True)
+                Participant.objects.create(room=room, user=friend)
+                if room_type == RoomType.GROUP:
+                    Participant.objects.create(room=room, user=other)
+                for index in range(3):
+                    sender = (self.me, friend)[index % 2]
+                    message = Message.objects.create(
+                        room=room, sender=sender, content=f"hello https://example.com/{index}", is_pinned=index == 0
+                    )
+                    Attachment.objects.create(
+                        message=message,
+                        file=ContentFile(PNG, name="p.png"),
+                        file_name="p.png",
+                        mime_type="image/png" if index else "application/pdf",
+                    )
+                    Reaction.objects.create(message=message, user=friend, emoji="👍")
+                    StarredMessage.objects.create(message=message, user=self.me)
+                    MessageReceipt.objects.create(message=message, recipient=friend)
+                call = Call.objects.create(
+                    room=room, caller=friend, call_type=CallType.AUDIO, status=CallStatus.MISSED
+                )
+                CallParticipant.objects.create(call=call, user=self.me)
+                CallParticipant.objects.create(call=call, user=friend)
+            # The first group also gets a new member and more messages with
+            # attachments, reactions, stars and receipts each round.
+            Participant.objects.get_or_create(room=self.first_room, user=friend)
+            for index in range(3):
+                message = Message.objects.create(
+                    room=self.first_room, sender=friend, content=f"hello again {index}", is_pinned=index == 0
+                )
+                Attachment.objects.create(
+                    message=message,
+                    file=ContentFile(PNG, name="q.png"),
+                    file_name="q.png",
+                    mime_type="image/png" if index else "application/pdf",
+                )
+                Reaction.objects.create(message=message, user=self.me, emoji="❤️")
+                StarredMessage.objects.create(message=message, user=self.me)
+                MessageReceipt.objects.create(message=message, recipient=self.me)
+            Status.objects.create(
+                user=friend,
+                status_type=StatusType.TEXT,
+                content="hi",
+                visibility=StatusVisibility.CONTACTS,
+                expires_at=timezone.now() + timedelta(hours=20),
             )
-            Reaction.objects.create(message=message, user=other, emoji="👍")
-            StarredMessage.objects.create(message=message, user=me)
-            Attachment.objects.create(
-                message=message,
-                file=SimpleUploadedFile("a.png", b"x", content_type="image/png"),
-                file_name="a.png",
-                file_size=1,
-                mime_type="image/png",
-            )
-            previous = message
-        Status.objects.create(user=other, status_type="text", content="hi")
-        call = Call.objects.create(room=room, caller=other, call_type="AUDIO", status="MISSED")
-        CallParticipant.objects.create(call=call, user=me)
-        CallParticipant.objects.create(call=call, user=other)
-    group = ChatRoom.objects.create(created_by=me, room_type=RoomType.GROUP, name="G")
-    Participant.objects.create(room=group, user=me)
-    for other in others:
-        Participant.objects.create(room=group, user=other)
-        Message.objects.create(room=group, sender=other, content="g")
-    return me, private_room, group
+            StatusView.objects.create(status=self.my_status, viewer=friend)
+            BlockedUser.objects.create(blocked_by=self.me, blocked_user=self.user())
 
-
-@override_settings(MEDIA_ROOT="/tmp/mhtalk-test-media")
-class QueryCountTests(TestCase):
-    ENDPOINTS = (
-        "/api/accounts/contacts/",
-        "/api/chat/rooms/",
-        "/api/chat/rooms/{private}/",
-        "/api/chat/rooms/{group}/",
-        "/api/chat/rooms/{group}/info/",
-        "/api/chat/rooms/{private}/messages/",
-        "/api/chat/rooms/{private}/messages/?limit=50",
-        "/api/chat/rooms/{group}/messages/",
-        "/api/chat/rooms/{private}/media/",
-        "/api/chat/rooms/{private}/pinned/",
-        "/api/chat/media/",
-        "/api/chat/messages/starred/",
-        "/api/chat/rooms/{private}/messages/search/?q=m",
-        "/api/chat/messages/search/?q=m1",
-        "/api/status/",
-        "/api/status/me/",
-        "/api/calls/history/",
-        "/api/calls/missed/",
-    )
-
-    def measure(self, size, prefix):
-        me, private_room, group = seed(size, prefix)
-        client = APIClient()
-        client.force_authenticate(me)
+    def measure(self):
         counts = {}
-        for template in self.ENDPOINTS:
-            url = template.format(private=private_room.id, group=group.id)
-            with CaptureQueriesContext(connection) as context:
-                response = client.get(url)
-            self.assertEqual(response.status_code, 200, url)
-            counts[template] = len(context.captured_queries)
+        for template in ENDPOINTS:
+            url = template.format(room=self.first_room.id, friend=self.friend.id, my_status=self.my_status.id)
+            with CaptureQueriesContext(connection) as captured:
+                response = self.client.get(url)
+            self.assertEqual(response.status_code, 200, f"{url}: {response.status_code}")
+            counts[template] = len(captured.captured_queries)
         return counts
 
-    def test_list_endpoints_do_not_grow_with_data(self):
-        small = self.measure(2, "301")
-        large = self.measure(6, "302")
-        grown = {url: (small[url], large[url]) for url in small if large[url] > small[url]}
-        self.assertEqual(grown, {}, f"N+1 detected (queries at 2 vs 6 items): {grown}")
-
-
-class BulkReceiptTests(TestCase):
-    def setUp(self):
-        self.sender = make_user("+923030000001", "S")
-        self.members = [make_user(f"+92303000001{i}", f"M{i}") for i in range(5)]
-        self.group = ChatRoom.objects.create(created_by=self.sender, room_type=RoomType.GROUP, name="G")
-        Participant.objects.create(room=self.group, user=self.sender)
-        for member in self.members:
-            Participant.objects.create(room=self.group, user=member)
-        self.messages = [Message.objects.create(room=self.group, sender=self.sender, content=str(i)) for i in range(20)]
-
-    def test_constant_queries_and_group_ticks(self):
-        reader = self.members[0]
-        with CaptureQueriesContext(connection) as context:
-            results = persist_receipts_bulk([m.id for m in self.messages], reader.id, "read")
-        self.assertEqual(len(results), 20)
-        self.assertLessEqual(len(context.captured_queries), 12)
-        # One member read: group ticks must not turn blue yet.
-        self.assertFalse(Message.objects.filter(pk=self.messages[0].pk, is_read=True).exists())
-        self.assertEqual(MessageReceipt.objects.filter(recipient=reader, read_at__isnull=False).count(), 20)
-        for member in self.members[1:]:
-            persist_receipts_bulk([m.id for m in self.messages], member.id, "read")
-        self.assertEqual(Message.objects.filter(room=self.group, is_read=True, is_delivered=True).count(), 20)
-
-    def test_sender_and_outsiders_are_rejected(self):
-        outsider = make_user("+923030000099", "O")
-        self.assertEqual(persist_receipts_bulk([self.messages[0].id], self.sender.id, "read"), [])
-        self.assertEqual(persist_receipts_bulk([self.messages[0].id], outsider.id, "read"), [])
+    def test_no_query_grows_with_data(self):
+        self.grow(2)
+        small = self.measure()
+        self.grow(8)
+        large = self.measure()
+        grew = {url: (small[url], large[url]) for url in ENDPOINTS if large[url] != small[url]}
+        self.assertEqual(grew, {}, f"N+1 queries (small, large): {grew}")

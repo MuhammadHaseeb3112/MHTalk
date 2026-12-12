@@ -39,6 +39,7 @@ class AttachmentSerializer(serializers.ModelSerializer):
         fields = (
             "id",
             "file",
+            "thumbnail",  # small WebP preview, null until the scheduler made it
             "file_name",
             "file_size",
             "mime_type",
@@ -47,6 +48,7 @@ class AttachmentSerializer(serializers.ModelSerializer):
 
         read_only_fields = (
             "id",
+            "thumbnail",
             "file_name",
             "file_size",
             "mime_type",
@@ -183,7 +185,7 @@ class ReactMessageSerializer(serializers.Serializer):
         ChatRoom.objects.filter(pk=validated_data["message"].room_id).update(updated_at=timezone.now())
 
         return reaction
-    
+
 
 # ==========================================================
 # Star Message
@@ -443,7 +445,7 @@ class MessageSerializer(serializers.ModelSerializer):
             # Never expose a URL for view once media: it is fetched once
             # through /messages/<id>/view-once/ (see ViewOnceMediaAPIView).
             data["attachments"] = [
-                {**attachment, "file": None} for attachment in data.get("attachments") or []
+                {**attachment, "file": None, "thumbnail": None} for attachment in data.get("attachments") or []
             ]
             if data.get("voice_note"):
                 data["voice_note"] = {**data["voice_note"], "audio": None}
@@ -464,7 +466,7 @@ class MessageSerializer(serializers.ModelSerializer):
                 return obj.content
 
         return obj.content
-    
+
 
     def get_reply_to(
         self,
@@ -496,6 +498,11 @@ class MessageSerializer(serializers.ModelSerializer):
             "attachment": (
                 {
                     "file": first_attachment.file.url if first_attachment.file and not reply.is_view_once else None,
+                    "thumbnail": (
+                        first_attachment.thumbnail.url
+                        if first_attachment.thumbnail and not reply.is_view_once
+                        else None
+                    ),
                     "file_name": first_attachment.file_name,
                     "mime_type": first_attachment.mime_type,
                 }
@@ -541,9 +548,9 @@ class MessageSerializer(serializers.ModelSerializer):
             "content": obj.forwarded_from.content,
             "message_type": obj.forwarded_from.message_type,
         }
-    
 
-    
+
+
     class Meta:
         model = Message
 
@@ -750,29 +757,25 @@ class SendMessageSerializer(serializers.ModelSerializer):
     def create(self, validated_data):
         from .features import create_poll, save_mentions
 
+        from .idempotency import clean_client_id, create_once
+
         request = self.context["request"]
-        client_message_id = str(validated_data.pop("client_message_id", "") or "")[:64]
-        if client_message_id:
-            # Idempotent retry: the same client id in the same room returns the
-            # message that was already stored instead of creating a duplicate.
-            existing = Message.objects.filter(
-                room=validated_data["room"],
-                sender=request.user,
-                client_message_id=client_message_id,
-            ).first()
-            if existing is not None:
-                existing._was_duplicate = True
-                return existing
-        with transaction.atomic():
-            message = Message.objects.create(
-                sender=request.user,
-                client_message_id=client_message_id,
-                **validated_data,
-            )
-            if getattr(self, "_poll", None):
-                create_poll(message, self._poll)
-            save_mentions(message, getattr(self, "_mentions", []))
-        return message
+        client_message_id = clean_client_id(validated_data.pop("client_message_id", ""))
+
+        def create():
+            with transaction.atomic():
+                message = Message.objects.create(
+                    sender=request.user,
+                    client_message_id=client_message_id,
+                    **validated_data,
+                )
+                if getattr(self, "_poll", None):
+                    create_poll(message, self._poll)
+                save_mentions(message, getattr(self, "_mentions", []))
+            return message
+
+        # Idempotent: a retry with the same client id returns the stored message.
+        return create_once(validated_data["room"].pk, request.user, client_message_id, create)
 
 class BlockUserSerializer(serializers.Serializer):
     """
@@ -807,7 +810,7 @@ class BlockUserSerializer(serializers.Serializer):
         )
 
         return blocked
-    
+
 
 
 class UnblockUserSerializer(serializers.Serializer):
@@ -826,7 +829,7 @@ class UnblockUserSerializer(serializers.Serializer):
         ).delete()
 
         return self.validated_data["user"]
-    
+
 # ==========================================================
 # Mute Chat
 # ==========================================================
@@ -860,7 +863,7 @@ class MuteChatSerializer(serializers.Serializer):
             )
 
         return room
-    
+
 
 # ==========================================================
 # Archive Chat
@@ -1148,13 +1151,21 @@ class UploadMessageSerializer(serializers.Serializer):
 
         upload = attrs.get("file")
         message_type = attrs.get("message_type")
-        content_type = str(getattr(upload, "content_type", "") or "").lower()
-        if message_type == MessageType.IMAGE and content_type and not content_type.startswith("image/"):
-            raise serializers.ValidationError({"file": "Photo messages require an image file."})
-        if message_type == MessageType.VIDEO and content_type and not content_type.startswith("video/"):
-            raise serializers.ValidationError({"file": "Video messages require a video file."})
         if message_type in (MessageType.TEXT, MessageType.LOCATION, MessageType.CONTACT, MessageType.POLL):
             raise serializers.ValidationError({"message_type": "Use IMAGE, VIDEO, DOCUMENT or STICKER for uploads."})
+        # The real type comes from the file's bytes, not from its name or the
+        # Content-Type the client sent (apps/chat/media.py).
+        from .media import AUDIO, DOCUMENT, IMAGE, VIDEO, validate_upload
+
+        expected = {
+            MessageType.IMAGE: IMAGE,
+            MessageType.STICKER: IMAGE,
+            MessageType.VIDEO: VIDEO,
+        }.get(message_type, (DOCUMENT, IMAGE, VIDEO, AUDIO))
+        try:
+            validate_upload(upload, expected)
+        except serializers.ValidationError as exc:
+            raise serializers.ValidationError({"file": exc.detail}) from exc
         if attrs.get("view_once") and message_type not in (MessageType.IMAGE, MessageType.VIDEO):
             raise serializers.ValidationError({"view_once": "Only photos and videos can be sent as view once."})
         trim_start, trim_end = attrs.pop("trim_start", None), attrs.pop("trim_end", None)
@@ -1207,19 +1218,19 @@ class UploadMessageSerializer(serializers.Serializer):
             "file",
         )
 
-        client_message_id = str(validated_data.get("client_message_id") or "")[:64]
-        if client_message_id:
-            existing = Message.objects.filter(
-                room=validated_data["room"],
-                sender=request.user,
-                client_message_id=client_message_id,
-            ).first()
-            if existing is not None:
-                existing._was_duplicate = True
-                return existing
-
         from .features import save_mentions
+        from .idempotency import clean_client_id, create_once
 
+        client_message_id = clean_client_id(validated_data.get("client_message_id"))
+        return create_once(
+            validated_data["room"].pk,
+            request.user,
+            client_message_id,
+            lambda: self._create_upload(request, validated_data, uploaded_file, client_message_id, save_mentions),
+        )
+
+    @staticmethod
+    def _create_upload(request, validated_data, uploaded_file, client_message_id, save_mentions):
         with transaction.atomic():
             message = Message.objects.create(
                 sender=request.user,
@@ -1404,6 +1415,11 @@ class ChatRoomSerializer(serializers.ModelSerializer):
         """
         Return the latest message this user can see in the room.
         """
+        # The chat list serializes every last message in one batch (one
+        # MessageSerializer for all rooms instead of one per room).
+        serialized = self.context.get("last_messages_data")
+        if serialized is not None and hasattr(obj, "_last_message_id"):
+            return serialized.get(obj._last_message_id)
         last_messages = self.context.get("last_messages")
         if last_messages is not None and hasattr(obj, "_last_message_id"):
             message = last_messages.get(obj._last_message_id)
@@ -1619,7 +1635,7 @@ class MessageSearchSerializer(serializers.ModelSerializer):
     def to_representation(self, obj):
         data = super().to_representation(obj)
         if obj.is_view_once:
-            data["attachments"] = [{**item, "file": None} for item in data.get("attachments") or []]
+            data["attachments"] = [{**item, "file": None, "thumbnail": None} for item in data.get("attachments") or []]
         return data
 
     def get_reply_to(self, obj):
@@ -1637,6 +1653,8 @@ class MessageSearchSerializer(serializers.ModelSerializer):
 class UploadVoiceSerializer(serializers.Serializer):
 
     room = serializers.IntegerField()
+
+    client_message_id = serializers.CharField(required=False, allow_blank=True, max_length=64)
 
     audio = serializers.FileField()
 

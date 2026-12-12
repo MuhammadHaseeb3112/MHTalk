@@ -86,6 +86,13 @@ export const chatApi = {
 export const messageApi = {
   list: (roomId, { before, limit = 60 } = {}) =>
     api.get(`chat/rooms/${roomId}/messages/`, { params: { before, limit } }).then((r) => asList(r.data)),
+  // Cursor pagination: { items, hasMore, cursor } (cursor = older page).
+  page: (roomId, { cursor, before, limit = 60 } = {}) =>
+    api.get(`chat/rooms/${roomId}/messages/`, { params: cursor ? { cursor, limit } : { before, limit } }).then((r) => ({
+      items: asList(r.data),
+      hasMore: r.headers["x-has-more"] ? r.headers["x-has-more"] === "true" : asList(r.data).length >= limit,
+      cursor: r.headers["x-next-cursor"] || null,
+    })),
   send: ({ room, content, reply_to, client_message_id, message_type = "TEXT", mentions, link_preview, status_id }) =>
     api
       .post("chat/messages/", { room, content, reply_to, client_message_id, message_type, mentions: mentions?.length ? mentions : undefined, link_preview, status_id })
@@ -114,9 +121,9 @@ export const messageApi = {
   vote: (id, optionIds) => api.post(`chat/messages/${id}/poll/vote/`, { option_ids: optionIds }).then((r) => r.data),
   /** View once media is only served once, with the JWT: fetch it as a blob. */
   openViewOnce: (id) => api.get(`chat/messages/${id}/view-once/`, { responseType: "blob" }).then((r) => r.data),
-  voice: ({ room, audio, duration, waveform, viewOnce, statusId }, onUploadProgress) =>
+  voice: ({ room, audio, duration, waveform, viewOnce, statusId, clientMessageId }, onUploadProgress) =>
     api
-      .post("chat/messages/voice/", form({ room, audio, duration, waveform: JSON.stringify(waveform || []), ...(viewOnce ? { view_once: "true" } : {}), ...(statusId ? { status_id: statusId } : {}) }), {
+      .post("chat/messages/voice/", form({ room, audio, duration, waveform: JSON.stringify(waveform || []), ...(viewOnce ? { view_once: "true" } : {}), ...(statusId ? { status_id: statusId } : {}), ...(clientMessageId ? { client_message_id: clientMessageId } : {}) }), {
         onUploadProgress,
       })
       .then((r) => r.data),

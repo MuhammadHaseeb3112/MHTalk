@@ -12,7 +12,7 @@ from rest_framework_simplejwt.tokens import RefreshToken
 from .auth_cookies import clear_refresh_cookie, login_response, refresh_from_request
 from .throttles import LoginAccountRateThrottle, LoginRateThrottle, RegisterRateThrottle
 
-from .models import Profile, Contact, User
+from .models import Contact, User
 from .utils import broadcast_presence_refresh, normalize_phone_variants, notify_profile_changed
 from .serializers import (
     DeleteAccountSerializer,
@@ -58,7 +58,7 @@ class RegisterAPIView(APIView):
         tags=["Accounts"],
     )
 
-    
+
 
     def post( self, request,) -> Response:
 

@@ -131,7 +131,7 @@ function ReplyQuote({ reply, nameOf, colorOf, onJump, myId }) {
         <span className="quote__name">{nameOf(reply.sender_id)}</span>
         <span className="quote__text">{text}</span>
       </span>
-      {kind === "image" && attachment.file && !reply.is_view_once ? <img className="quote__thumb" src={mediaUrl(attachment.file)} alt="" /> : null}
+      {kind === "image" && attachment.file && !reply.is_view_once ? <img className="quote__thumb" src={mediaUrl(attachment.thumbnail || attachment.file)} alt="" /> : null}
     </button>
   );
 }
@@ -210,6 +210,7 @@ function VideoContent({ attachment, onOpen, progress, pending }) {
       ) : (
         <video
           src={`${mediaUrl(attachment.file)}#t=0.1`}
+          poster={attachment.thumbnail ? mediaUrl(attachment.thumbnail) : undefined}
           preload="metadata"
           muted
           playsInline

@@ -181,6 +181,16 @@ class Message(models.Model):
                     "created_at",
                 ]
             ),
+            # Chat history newest-first with an exact (created_at, id) cursor.
+            models.Index(fields=["room", "-created_at", "-id"], name="msg_room_newest_idx"),
+            # The pin bar: only the few pinned rows are indexed.
+            models.Index(
+                fields=["room", "-pinned_at"],
+                condition=models.Q(is_pinned=True),
+                name="msg_room_pinned_idx",
+            ),
+            # Text search (icontains) uses a trigram index on PostgreSQL,
+            # created in migration chat/0026 (not expressible portably here).
         ]
 
         constraints = [

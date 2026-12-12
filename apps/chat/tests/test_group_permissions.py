@@ -10,6 +10,7 @@ from django.test import TestCase, TransactionTestCase, override_settings
 from rest_framework.test import APIClient
 from rest_framework_simplejwt.tokens import AccessToken
 
+from apps.chat.tests.files import PNG, WEBM
 from apps.accounts.models import User
 from apps.chat.choices import RoomType
 from apps.chat.group_events import GROUP_EVENT_PREFIX
@@ -117,11 +118,11 @@ class GroupPermissionTests(TestCase):
         self.assertEqual(response.status_code, 403)
         self.assertIn("Only admins", response.data["detail"])
 
-        upload = SimpleUploadedFile("a.png", b"\x89PNG\r\n\x1a\n", content_type="image/png")
+        upload = SimpleUploadedFile("a.png", PNG, content_type="image/png")
         response = client.post("/api/chat/messages/upload/", {"room": self.room.id, "file": upload, "message_type": "IMAGE"})
         self.assertEqual(response.status_code, 403)
 
-        audio = SimpleUploadedFile("v.webm", b"abc", content_type="audio/webm")
+        audio = SimpleUploadedFile("v.webm", WEBM, content_type="audio/webm")
         response = client.post("/api/chat/messages/voice/", {"room": self.room.id, "audio": audio, "duration": 3})
         self.assertEqual(response.status_code, 403)
 

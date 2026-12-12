@@ -5,9 +5,11 @@ import AppErrorBoundary from "./components/common/AppErrorBoundary";
 import "./styles/index.css";
 import { initTheme } from "./services/theme";
 import { registerServiceWorker } from "./services/pwa";
+import { initMonitoring } from "./services/monitoring";
 
 initTheme();
 registerServiceWorker();
+initMonitoring();
 
 createRoot(document.getElementById("root")).render(
   <StrictMode>

@@ -20,6 +20,12 @@ from apps.chat.utils import _delete_unreferenced_files
 BATCH = 500
 
 
+def attachment_paths(message_ids):
+    """Stored files of these messages' attachments, thumbnails included."""
+    rows = Attachment.objects.filter(message_id__in=message_ids).values_list("file", "thumbnail")
+    return [path for row in rows for path in row if path]
+
+
 def purge_expired_messages(now=None, batch=BATCH):
     """Delete expired messages (and their files). Returns the number deleted."""
     now = now or timezone.now()
@@ -32,7 +38,7 @@ def purge_expired_messages(now=None, batch=BATCH):
         )
         if not ids:
             break
-        paths = list(Attachment.objects.filter(message_id__in=ids).values_list("file", flat=True)) + list(
+        paths = attachment_paths(ids) + list(
             VoiceNote.objects.filter(message_id__in=ids).values_list("audio", flat=True)
         )
         with transaction.atomic():

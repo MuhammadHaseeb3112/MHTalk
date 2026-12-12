@@ -1,0 +1,21 @@
+# Python lint (CI runs `ruff check .` on every push).
+[tool.ruff]
+target-version = "py313"
+line-length = 120
+extend-exclude = ["*/migrations/*", "frontend/node_modules", "staticfiles", "media"]
+
+[tool.ruff.lint]
+# pycodestyle errors/warnings, pyflakes (unused/undefined names), bugbear.
+select = ["E", "F", "W", "B"]
+# Long lines are left to the reviewer (many readable 121+ character lines exist).
+ignore = ["E501"]
+
+[tool.ruff.lint.per-file-ignores]
+# Settings layer on `from .base import *`.
+"config/settings/*.py" = ["F403", "F405", "E402"]
+# Tests may import helpers after setup code.
+"**/tests/*.py" = ["E402"]
+# One-off generator script for the sticker artwork (short geometry names).
+"frontend/scripts/*.py" = ["E731", "E741"]
+# Throw-away data generator for load tests.
+"loadtest/*.py" = ["E702", "B007", "B905"]

@@ -7,6 +7,8 @@ from django.utils import timezone
 from apps.status.choices import StatusType, StatusVisibility
 
 
+from apps.chat.upload_paths import UniquePath
+
 class Status(models.Model):
     """
     WhatsApp-like status.
@@ -33,10 +35,14 @@ class Status(models.Model):
     )
 
     media = models.FileField(
-        upload_to="status/",
+        upload_to=UniquePath("status"),
         blank=True,
         null=True,
     )
+
+    # Small WebP preview of a photo/video status (made by the scheduler).
+    thumbnail = models.FileField(upload_to=UniquePath("status/thumbs"), blank=True, default="")
+    thumbnail_failed = models.BooleanField(default=False)
 
     visibility = models.CharField(
         max_length=25,

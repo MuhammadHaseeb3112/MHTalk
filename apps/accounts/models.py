@@ -6,6 +6,8 @@ from django.conf import settings
 from django.db import models
 
 
+from apps.chat.upload_paths import UniquePath
+
 class User(AbstractBaseUser, PermissionsMixin):
     """
     Custom User model for MHTalk.
@@ -71,7 +73,7 @@ class Profile(models.Model):
     )
 
     profile_picture = models.ImageField(
-        upload_to="profiles/",
+        upload_to=UniquePath("profiles"),
         blank=True,
         null=True,
     )
@@ -165,6 +167,8 @@ class Contact(models.Model):
 
     class Meta:
         db_table = "contacts"
+        # The contact list is read per owner, sorted by name.
+        indexes = [models.Index(fields=["owner", "name"], name="contact_owner_name_idx")]
         constraints = [
             models.UniqueConstraint(
                 fields=["owner", "contact_user"],

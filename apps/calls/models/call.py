@@ -41,6 +41,8 @@ class Call(models.Model):
     class Meta:
         db_table = "calls"
         ordering = ("-started_at",)
+        # Call history / missed calls are newest first.
+        indexes = [models.Index(fields=["-started_at"], name="call_started_idx")]
 
     def end(self):
         """End an active call and persist its final status and duration."""

@@ -92,11 +92,15 @@ export async function loadBlocked() {
   }
 }
 
+// Cursor of the next (older) page per chat, from the X-Next-Cursor header.
+const olderCursor = new Map();
+
 export async function loadMessages(roomId) {
   dispatch({ type: "messages/loading", roomId });
   try {
-    const items = await messageApi.list(roomId, { limit: PAGE_SIZE });
-    dispatch({ type: "messages/set", roomId, items, hasMore: items.length >= PAGE_SIZE });
+    const { items, hasMore, cursor } = await messageApi.page(roomId, { limit: PAGE_SIZE });
+    olderCursor.set(roomId, cursor);
+    dispatch({ type: "messages/set", roomId, items, hasMore });
   } catch (error) {
     dispatch({ type: "messages/error", roomId, error: errorMessage(error, "Couldn't load messages.") });
   }
@@ -109,8 +113,13 @@ export async function loadOlderMessages(roomId) {
   if (!oldest) return;
   dispatch({ type: "messages/loading", roomId });
   try {
-    const items = await messageApi.list(roomId, { before: oldest.id, limit: PAGE_SIZE });
-    dispatch({ type: "messages/prepend", roomId, items, hasMore: items.length >= PAGE_SIZE });
+    const { items, hasMore, cursor } = await messageApi.page(roomId, {
+      cursor: olderCursor.get(roomId),
+      before: oldest.id,
+      limit: PAGE_SIZE,
+    });
+    olderCursor.set(roomId, cursor);
+    dispatch({ type: "messages/prepend", roomId, items, hasMore });
   } catch (error) {
     dispatch({ type: "messages/prepend", roomId, items: [], hasMore: true });
     toast.error(errorMessage(error));
@@ -325,9 +334,8 @@ export function sweepExpiredMessages() {
  * Sending
  * ------------------------------------------------------------------------- */
 
-function optimistic(roomId, fields) {
+function optimistic(roomId, fields, clientId = newClientId()) {
   const me = getState().me;
-  const clientId = newClientId();
   const message = {
     id: null,
     client_message_id: clientId,
@@ -341,6 +349,8 @@ function optimistic(roomId, fields) {
     is_delivered: false,
     is_read: false,
     _pending: true,
+    _failed: false,
+    _error: null,
     ...fields,
   };
   dispatch({ type: "messages/upsert", roomId, message });
@@ -358,6 +368,27 @@ function settle(roomId, clientId, saved) {
   if (!room) scheduleRoomsReload(0);
 }
 
+/**
+ * Retry a send when the network hiccups (no answer, 429/502/503/504): 1 s,
+ * 2 s, 4 s apart with jitter. Safe because every attempt carries the same
+ * client message id, which the server de-duplicates.
+ */
+const TRANSIENT = new Set([429, 502, 503, 504]);
+export async function withRetry(request, attempts = 3) {
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      return await request();
+    } catch (error) {
+      const status = error?.response?.status;
+      const transient = !error?.response || TRANSIENT.has(status);
+      if (!transient || attempt >= attempts || error?.code === "ERR_CANCELED") throw error;
+      const retryAfter = Number(error?.response?.headers?.["retry-after"]) || 0;
+      const delay = Math.max(retryAfter * 1000, 1000 * 2 ** attempt) + Math.random() * 300;
+      await new Promise((resolve) => window.setTimeout(resolve, Math.min(delay, 15000)));
+    }
+  }
+}
+
 function fail(roomId, clientId, error) {
   dispatch({ type: "messages/patch", roomId, clientId, patch: { _pending: false, _failed: true, _error: errorMessage(error) } });
   toast.error(errorMessage(error, "Message not sent."));
@@ -368,7 +399,7 @@ function fail(roomId, clientId, error) {
  * ``linkPreview`` is the composer's preview card (``false`` when the user
  * removed it, so the server stores none).
  */
-export async function sendText(roomId, text, replyTo, { mentions = [], linkPreview, status = null } = {}) {
+export async function sendText(roomId, text, replyTo, { mentions = [], linkPreview, status = null, clientId } = {}) {
   const content = text.trim();
   if (!content) return;
   const draft = optimistic(roomId, {
@@ -378,17 +409,19 @@ export async function sendText(roomId, text, replyTo, { mentions = [], linkPrevi
     link_preview: linkPreview || null,
     reply_to: replyTo ? { id: replyTo.id, content: replyTo.content, sender_id: replyTo.sender?.id, message_type: replyTo.message_type, is_view_once: replyTo.is_view_once } : null,
     _retry: { kind: "text", content, replyToId: replyTo?.id, mentions, linkPreview },
-  });
+  }, clientId);
   try {
-    const saved = await messageApi.send({
-      room: roomId,
-      content,
-      reply_to: replyTo?.id,
-      client_message_id: draft.client_message_id,
-      mentions,
-      link_preview: linkPreview === false ? false : undefined,
-      status_id: status?.id,
-    });
+    const saved = await withRetry(() =>
+      messageApi.send({
+        room: roomId,
+        content,
+        reply_to: replyTo?.id,
+        client_message_id: draft.client_message_id,
+        mentions,
+        link_preview: linkPreview === false ? false : undefined,
+        status_id: status?.id,
+      }),
+    );
     settle(roomId, draft.client_message_id, saved);
   } catch (error) {
     fail(roomId, draft.client_message_id, error);
@@ -414,7 +447,7 @@ export function sendSticker(roomId, file, replyTo, { status = null } = {}) {
 }
 
 /** Upload one file as its own message (WhatsApp sends each media separately). */
-export async function sendFile(roomId, file, { caption = "", replyTo, viewOnce = false, mentions = [], messageType = null, status = null, trim = null } = {}) {
+export async function sendFile(roomId, file, { caption = "", replyTo, viewOnce = false, mentions = [], messageType = null, status = null, trim = null, clientId } = {}) {
   const previewUrl = URL.createObjectURL(file);
   const type = messageType || messageTypeForFile(file);
   const draft = optimistic(roomId, {
@@ -427,9 +460,9 @@ export async function sendFile(roomId, file, { caption = "", replyTo, viewOnce =
     attachments: [{ id: `local-${Date.now()}`, file: previewUrl, file_name: file.name, file_size: file.size, mime_type: file.type }],
     _progress: 0,
     _retry: { kind: "file", file, caption, replyToId: replyTo?.id, viewOnce, mentions, messageType },
-  });
+  }, clientId);
   try {
-    const saved = await messageApi.upload(
+    const saved = await withRetry(() => messageApi.upload(
       {
         room: roomId,
         file,
@@ -447,7 +480,7 @@ export async function sendFile(roomId, file, { caption = "", replyTo, viewOnce =
         if (!event.total) return;
         dispatch({ type: "messages/patch", roomId, clientId: draft.client_message_id, patch: { _progress: Math.round((event.loaded / event.total) * 100) } });
       },
-    );
+    ));
     settle(roomId, draft.client_message_id, saved);
     window.setTimeout(() => URL.revokeObjectURL(previewUrl), 30000);
   } catch (error) {
@@ -455,7 +488,7 @@ export async function sendFile(roomId, file, { caption = "", replyTo, viewOnce =
   }
 }
 
-export async function sendVoice(roomId, blob, seconds, waveform, viewOnce = false, { status = null } = {}) {
+export async function sendVoice(roomId, blob, seconds, waveform, viewOnce = false, { status = null, clientId } = {}) {
   const extension = blob.type.includes("ogg") ? "ogg" : blob.type.includes("mp4") ? "m4a" : "webm";
   const file = new File([blob], `voice-${Date.now()}.${extension}`, { type: blob.type || "audio/webm" });
   const previewUrl = URL.createObjectURL(blob);
@@ -465,9 +498,11 @@ export async function sendVoice(roomId, blob, seconds, waveform, viewOnce = fals
     is_view_once: viewOnce,
     status_ref: status?.snapshot || null,
     _retry: { kind: "voice", blob, seconds, waveform, viewOnce },
-  });
+  }, clientId);
   try {
-    const saved = await messageApi.voice({ room: roomId, audio: file, duration: Math.max(1, Math.round(seconds)), waveform, viewOnce, statusId: status?.id });
+    const saved = await withRetry(() =>
+      messageApi.voice({ room: roomId, audio: file, duration: Math.max(1, Math.round(seconds)), waveform, viewOnce, statusId: status?.id, clientMessageId: draft.client_message_id }),
+    );
     // The voice endpoint has no client id; replace the draft explicitly.
     dispatch({ type: "messages/remove", roomId, ids: [draft.client_message_id] });
     settle(roomId, draft.client_message_id, saved);
@@ -479,17 +514,19 @@ export async function sendVoice(roomId, blob, seconds, waveform, viewOnce = fals
 export function retryMessage(roomId, message) {
   const retry = message._retry;
   if (!retry) return;
-  dispatch({ type: "messages/remove", roomId, ids: [message.client_message_id] });
+  // Same client id as the first attempt: if that one did reach the server
+  // (only the answer was lost), the server returns it instead of a duplicate.
+  const clientId = message.client_message_id;
   const replyTo = retry.replyToId ? { id: retry.replyToId } : undefined;
-  if (retry.kind === "text") sendText(roomId, retry.content, replyTo, { mentions: retry.mentions, linkPreview: retry.linkPreview });
-  if (retry.kind === "file") sendFile(roomId, retry.file, { caption: retry.caption, replyTo, viewOnce: retry.viewOnce, mentions: retry.mentions, messageType: retry.messageType });
-  if (retry.kind === "poll") sendPoll(roomId, retry.poll);
-  if (retry.kind === "location") sendLocation(roomId, retry.location);
-  if (retry.kind === "voice") sendVoice(roomId, retry.blob, retry.seconds, retry.waveform, retry.viewOnce);
+  if (retry.kind === "text") sendText(roomId, retry.content, replyTo, { mentions: retry.mentions, linkPreview: retry.linkPreview, clientId });
+  if (retry.kind === "file") sendFile(roomId, retry.file, { caption: retry.caption, replyTo, viewOnce: retry.viewOnce, mentions: retry.mentions, messageType: retry.messageType, clientId });
+  if (retry.kind === "poll") sendPoll(roomId, retry.poll, { clientId });
+  if (retry.kind === "location") sendLocation(roomId, retry.location, { clientId });
+  if (retry.kind === "voice") sendVoice(roomId, retry.blob, retry.seconds, retry.waveform, retry.viewOnce, { clientId });
 }
 
 /** Send a poll: ``{ question, options: [text], allow_multiple }``. */
-export async function sendPoll(roomId, poll) {
+export async function sendPoll(roomId, poll, { clientId } = {}) {
   const draft = optimistic(roomId, {
     message_type: "POLL",
     content: poll.question,
@@ -501,9 +538,9 @@ export async function sendPoll(roomId, poll) {
       total_voters: 0,
     },
     _retry: { kind: "poll", poll },
-  });
+  }, clientId);
   try {
-    const saved = await messageApi.send({ room: roomId, message_type: "POLL", content: poll, client_message_id: draft.client_message_id });
+    const saved = await withRetry(() => messageApi.send({ room: roomId, message_type: "POLL", content: poll, client_message_id: draft.client_message_id }));
     settle(roomId, draft.client_message_id, saved);
     return true;
   } catch (error) {
@@ -541,15 +578,17 @@ export async function votePoll(roomId, message, optionId) {
 }
 
 /** Share a location: ``{ latitude, longitude, accuracy?, name?, address? }``. */
-export async function sendLocation(roomId, location, { status = null } = {}) {
+export async function sendLocation(roomId, location, { status = null, clientId } = {}) {
   const draft = optimistic(roomId, {
     message_type: "LOCATION",
     status_ref: status?.snapshot || null,
     content: { address: "", ...location },
     _retry: { kind: "location", location },
-  });
+  }, clientId);
   try {
-    const saved = await messageApi.send({ room: roomId, message_type: "LOCATION", content: location, client_message_id: draft.client_message_id, status_id: status?.id });
+    const saved = await withRetry(() =>
+      messageApi.send({ room: roomId, message_type: "LOCATION", content: location, client_message_id: draft.client_message_id, status_id: status?.id }),
+    );
     settle(roomId, draft.client_message_id, saved);
     return saved || true;
   } catch (error) {

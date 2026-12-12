@@ -13,7 +13,7 @@ def voice_upload_to(instance, filename):
     if message is not None and message.is_view_once:
         extension = os.path.splitext(filename)[1].lower()[:10]
         return f"{PRIVATE_MEDIA_DIR}/view_once/{uuid.uuid4().hex}{extension}"
-    return f"chat/voice/{filename}"
+    return f"chat/voice/{uuid.uuid4().hex}/{filename}"
 
 
 class VoiceNote(models.Model):
@@ -54,4 +54,4 @@ class VoiceNote(models.Model):
 
     def __str__(self):
 
-        return f"Voice #{self.message_id}"
+        return f"Voice #{self.message_id}"

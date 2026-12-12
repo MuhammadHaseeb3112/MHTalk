@@ -422,7 +422,7 @@ class AttachmentAdmin(admin.ModelAdmin):
     empty_value_display = "-"
 
 # Per-user chat clear markers are useful for support/debugging.
-from apps.chat.models import ChatClear
+from apps.chat.models import ChatClear  # noqa: E402
 
 @admin.register(ChatClear)
 class ChatClearAdmin(admin.ModelAdmin):

@@ -420,7 +420,7 @@ export default function Composer({ room, replyTo, editing, onClearReply, onClear
           <span className="quote__name">{nameOf(replyTo.sender?.id)}</span>
           <span className="quote__text">{previewText(replyTo, me.id)}</span>
         </span>
-        {replyTo.attachments?.[0] && attachmentKind(replyTo.attachments[0]) === "image" ? <img className="quote__thumb" src={replyTo.attachments[0].file} alt="" /> : null}
+        {replyTo.attachments?.[0] && attachmentKind(replyTo.attachments[0]) === "image" ? <img className="quote__thumb" src={replyTo.attachments[0].thumbnail || replyTo.attachments[0].file} alt="" /> : null}
       </div>
       <button type="button" className="icon-btn" onClick={onClearReply} aria-label="Cancel reply">
         <X size={20} />

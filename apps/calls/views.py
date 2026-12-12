@@ -1,11 +1,10 @@
-import json
+import logging
 
 from asgiref.sync import async_to_sync
 from channels.layers import get_channel_layer
 from django.db import transaction
 from django.shortcuts import get_object_or_404
 
-from config.pagination import CallHistoryPagination
 from django.utils import timezone
 
 from rest_framework import generics
@@ -39,7 +38,7 @@ from .utils import (
 )
 
 from apps.chat.models import (
-    ChatRoom, Message,
+    ChatRoom,
 )
 from apps.chat.serializers import MessageSerializer
 
@@ -65,7 +64,9 @@ from .serializers import (
     StartCallSerializer,
 )
 
+from config.pagination import CallHistoryPagination
 
+logger = logging.getLogger(__name__)
 
 class StartCallAPIView(APIView):
     """
@@ -122,7 +123,7 @@ class StartCallAPIView(APIView):
                 },
                 status=status.HTTP_409_CONFLICT,
             )
-        
+
 
         if has_active_call(request.user):
 
@@ -160,7 +161,7 @@ class StartCallAPIView(APIView):
                 },
                 status=status.HTTP_400_BAD_REQUEST,
             )
-        
+
 
         participants = list(
             room.participants.select_related("user")
@@ -216,7 +217,7 @@ class StartCallAPIView(APIView):
                     call=call,
                     user=participant.user,
                 )
-            
+
 
         # Notify each participant through their personal call-inbox group. This
         # works even when the recipient currently has another conversation open.
@@ -270,7 +271,7 @@ class StartCallAPIView(APIView):
         notify_calls_changed(call, "started")
         call = Call.objects.prefetch_related("participants__user__profile").select_related("caller__profile", "room").get(pk=call.pk)
         return Response(CallSerializer(call, context={"request": request}).data, status=status.HTTP_201_CREATED)
-    
+
 
 class AcceptCallAPIView(APIView):
 
@@ -293,7 +294,7 @@ class AcceptCallAPIView(APIView):
         request,
         pk,
     ):
-        
+
 
         call = get_object_or_404(
             Call,
@@ -366,7 +367,7 @@ class AcceptCallAPIView(APIView):
                 "Call accepted.",
             }
         )
-    
+
 
 class RejectCallAPIView(APIView):
 
@@ -389,7 +390,7 @@ class RejectCallAPIView(APIView):
         request,
         pk,
     ):
-        
+
         call = get_object_or_404(
             Call,
             pk=pk,
@@ -448,7 +449,7 @@ class RejectCallAPIView(APIView):
                 "Call rejected.",
             }
         )
-    
+
 
 class EndCallAPIView(APIView):
     permission_classes = (permissions.IsAuthenticated,)
@@ -687,7 +688,7 @@ class HoldCallAPIView(APIView):
                 "message": "Call placed on hold.",
             }
         )
-    
+
 
 class ResumeCallAPIView(APIView):
 
@@ -802,9 +803,16 @@ class IceServersAPIView(APIView):
     password never ships inside the website's JavaScript:
 
     * ``TURN_SECRET`` (coturn ``use-auth-secret``): a short-lived username /
-      HMAC credential pair is minted per request (TURN REST API scheme).
+      HMAC credential pair is minted per request (TURN REST API scheme),
+      valid for ``TURN_TTL_SECONDS`` (default 6 hours).
     * ``TURN_USERNAME`` / ``TURN_PASSWORD``: fixed credentials from a TURN
       provider (Metered, Cloudflare...).
+
+    Fallback: ``TURN_FALLBACK_URLS`` (+ ``TURN_FALLBACK_USERNAME`` /
+    ``TURN_FALLBACK_PASSWORD``) is a second TURN service that is always
+    offered as well. The own TURN server is probed (TCP connect, cached for a
+    minute); when it does not answer it is left out, so calls go straight to
+    the fallback instead of waiting for a dead relay.
     """
 
     permission_classes = (permissions.IsAuthenticated,)
@@ -820,15 +828,54 @@ class IceServersAPIView(APIView):
 
         servers = [{"urls": ["stun:stun.l.google.com:19302", "stun:stun1.l.google.com:19302"]}]
         urls = list(getattr(settings, "MHTALK_TURN_URLS", []) or [])
-        ttl = int(getattr(settings, "MHTALK_TURN_TTL_SECONDS", 86400))
-        if urls and settings.MHTALK_TURN_SECRET:
+        ttl = int(getattr(settings, "MHTALK_TURN_TTL_SECONDS", 21600))
+        probe = getattr(settings, "MHTALK_TURN_PROBE", True)
+        primary_up = bool(urls) and (not probe or turn_reachable(urls))
+        if urls and not primary_up:
+            logger.warning("TURN server %s is not reachable; offering the fallback only", urls[0])
+        if primary_up and settings.MHTALK_TURN_SECRET:
             username = f"{int(time.time()) + ttl}:{request.user.id}"
             digest = hmac.new(settings.MHTALK_TURN_SECRET.encode(), username.encode(), hashlib.sha1).digest()
             servers.append({"urls": urls, "username": username, "credential": base64.b64encode(digest).decode()})
-        elif urls and settings.MHTALK_TURN_USERNAME:
+        elif primary_up and settings.MHTALK_TURN_USERNAME:
             servers.append({
                 "urls": urls,
                 "username": settings.MHTALK_TURN_USERNAME,
                 "credential": settings.MHTALK_TURN_PASSWORD,
             })
-        return Response({"ice_servers": servers, "ttl": ttl})
+        fallback = list(getattr(settings, "MHTALK_TURN_FALLBACK_URLS", []) or [])
+        if fallback:
+            servers.append({
+                "urls": fallback,
+                "username": getattr(settings, "MHTALK_TURN_FALLBACK_USERNAME", ""),
+                "credential": getattr(settings, "MHTALK_TURN_FALLBACK_PASSWORD", ""),
+            })
+        return Response({"ice_servers": servers, "ttl": ttl, "turn_ok": primary_up or not urls})
+
+
+def turn_reachable(urls):
+    """
+    True when the first TURN URL accepts a TCP connection (cached 60 s, so a
+    call setup never waits on it twice). coturn listens on TCP and UDP on the
+    same port, so a TCP answer means the server is up.
+    """
+    import re
+    import socket
+
+    from django.core.cache import cache
+
+    match = re.match(r"^turns?:([^:?]+)(?::(\d+))?", urls[0])
+    if not match:
+        return True
+    host, port = match.group(1), int(match.group(2) or 3478)
+    key = f"turn-up:{host}:{port}"
+    cached = cache.get(key)
+    if cached is not None:
+        return cached
+    try:
+        with socket.create_connection((host, port), timeout=1.5):
+            up = True
+    except OSError:
+        up = False
+    cache.set(key, up, 60)
+    return up

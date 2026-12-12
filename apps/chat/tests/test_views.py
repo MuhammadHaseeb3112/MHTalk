@@ -634,7 +634,7 @@ class SendMessageAPIViewTest(APITestCase):
             user=self.user,
         )
 
-        response = self.client.post(
+        self.client.post(
             self.url,
             {
                 "room": self.room.pk,
@@ -779,12 +779,12 @@ class SendMessageAPIViewTest(APITestCase):
     response.data["message"],
     "Message sent successfully.",
 )
-        
+
         self.assertEqual(
     response.data["data"]["content"],
     "Testing Response",
 )
-        
+
     def test_message_content_is_trimmed(self):
         self.client.force_authenticate(
             user=self.user,

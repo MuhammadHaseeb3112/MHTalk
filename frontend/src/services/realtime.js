@@ -34,6 +34,9 @@ import { toast } from "./toast";
  */
 
 const MAX_BACKOFF = 15000;
+// Heartbeat: ping every 25 s; no frame at all for 60 s means a dead connection.
+const PING_EVERY = 25000;
+const DEAD_AFTER = 60000;
 
 /**
  * Every per-recipient receipt (one group member read / received a message)
@@ -60,6 +63,7 @@ export class ManagedSocket {
     this.pingTimer = null;
     this.queue = [];
     this.everConnected = false;
+    this.lastSeen = 0;
   }
 
   /** Resolves when the socket is open (or rejects after `timeout` ms). */
@@ -90,10 +94,12 @@ export class ManagedSocket {
       this.attempt = 0;
       this.onStatus?.("online");
       this.flush();
-      if (this.ping) this.pingTimer = window.setInterval(() => this.send({ type: "ping" }, { queue: false }), 25000);
+      this.lastSeen = Date.now();
+      if (this.ping) this.pingTimer = window.setInterval(() => this.heartbeat(), PING_EVERY);
       this.onOpen?.({ reconnected });
     };
     socket.onmessage = (event) => {
+      this.lastSeen = Date.now();
       let data;
       try {
         data = JSON.parse(event.data);
@@ -121,6 +127,28 @@ export class ManagedSocket {
     socket.onerror = () => {
       /* onclose handles retries */
     };
+  }
+
+  /**
+   * Heartbeat: ping every 25 s; the server answers "pong". When nothing at all
+   * arrived for 60 s the connection is dead (Wi-Fi switch, sleeping laptop,
+   * NAT timeout) even if the browser hasn't noticed: drop it and reconnect.
+   */
+  heartbeat() {
+    if (Date.now() - this.lastSeen > DEAD_AFTER) {
+      const dead = this.socket;
+      this.socket = null;
+      window.clearInterval(this.pingTimer);
+      try {
+        dead?.close(4000, "heartbeat timeout");
+      } catch {
+        /* already closed */
+      }
+      this.onStatus?.("offline");
+      this.scheduleReconnect();
+      return;
+    }
+    this.send({ type: "ping" }, { queue: false });
   }
 
   scheduleReconnect() {

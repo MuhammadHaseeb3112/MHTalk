@@ -9,7 +9,7 @@ COPY frontend/ ./
 ARG VITE_API_URL=
 ARG VITE_WS_URL=
 ENV VITE_API_URL=$VITE_API_URL VITE_WS_URL=$VITE_WS_URL
-RUN npm run build
+RUN npm run build && node scripts/precompress.mjs dist
 
 FROM caddy:2-alpine
 COPY deploy/Caddyfile /etc/caddy/Caddyfile

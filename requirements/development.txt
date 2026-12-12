@@ -1,8 +1,9 @@
 -r base.txt
 
+# Development only (never installed in production images).
 ipython
-black
-isort
-flake8
+ruff==0.16.9
 pytest
 pytest-django
+# Query profiler: a side panel showing every SQL query of a page/API call.
+django-debug-toolbar==9.0.0

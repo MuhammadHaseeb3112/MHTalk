@@ -45,8 +45,8 @@ function fallbackIceServers() {
 }
 
 /** Fetch (and cache until shortly before expiry) the ICE server list. */
-async function refreshIceServers() {
-  if (iceCache.servers && Date.now() < iceCache.expiresAt) return iceCache.servers;
+async function refreshIceServers(force = false) {
+  if (!force && iceCache.servers && Date.now() < iceCache.expiresAt) return iceCache.servers;
   try {
     const data = await callApi.iceServers();
     const servers = Array.isArray(data?.ice_servers) && data.ice_servers.length ? data.ice_servers : fallbackIceServers();
@@ -102,6 +102,9 @@ export function CallProvider({ children }) {
   const toneRef = useRef(null);
   const handleSignalRef = useRef(null);
   const acceptRef = useRef(null); // latest accept(), for joinCall() from a banner
+  const offererRef = useRef(new Set()); // peers this side created with an offer
+  const restartsRef = useRef(new Map()); // userId -> ICE restarts tried
+  const iceRestartRef = useRef(null); // latest restartPeer(), used by createPeer
 
   useEffect(() => preloadSounds(), []);
 
@@ -221,6 +224,8 @@ export function CallProvider({ children }) {
     if (peersRef.current.has(id)) return peersRef.current.get(id);
     const peer = new RTCPeerConnection({ iceServers: iceServers() });
     peersRef.current.set(id, peer);
+    if (isOfferer) offererRef.current.add(id);
+    else offererRef.current.delete(id);
     localRef.current?.getTracks().forEach((track) => peer.addTrack(track, localRef.current));
     // Always negotiate a video slot, so a voice call can later turn the camera
     // on or share the screen without renegotiating (replaceTrack only).
@@ -251,6 +256,15 @@ export function CallProvider({ children }) {
     peer.onconnectionstatechange = () => {
       if (peersRef.current.get(id) !== peer) return;
       const state = peer.connectionState;
+      if (state === "connected") restartsRef.current.delete(id);
+      // TURN fallback: a failed connection is retried (twice) with a fresh
+      // ICE server list, which leaves out a TURN server that is down and adds
+      // the fallback relay. Only the side that made the offer restarts, so
+      // both sides never restart at once.
+      if (state === "failed" && offererRef.current.has(id) && (restartsRef.current.get(id) || 0) < 2) {
+        restartsRef.current.set(id, (restartsRef.current.get(id) || 0) + 1);
+        window.setTimeout(() => iceRestartRef.current?.(id), 800);
+      }
       if (sessionRef.current?.group) {
         if (state === "connected") {
           setCall((current) => ({ ...current, connectedAt: current.connectedAt || Date.now() }));
@@ -298,6 +312,17 @@ export function CallProvider({ children }) {
     },
     [createPeer, signal],
   );
+
+  /** Rebuild the connection to `userId` with fresh ICE servers and a new offer. */
+  useEffect(() => {
+    iceRestartRef.current = async (userId) => {
+      if (!sessionRef.current || !peersRef.current.has(Number(userId))) return;
+      await refreshIceServers(true);
+      setCall((current) => ({ ...current, warning: "Reconnecting…" }));
+      removePeer(userId);
+      await offerTo(userId);
+    };
+  }, [offerTo, removePeer]);
 
   /** Answer an offer from `userId` (the callee in 1:1, the earlier member in a group). */
   const answerOffer = async (userId, sdp) => {

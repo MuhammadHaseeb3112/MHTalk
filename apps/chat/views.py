@@ -1,4 +1,5 @@
 from rest_framework import generics, permissions, status
+from rest_framework.exceptions import ValidationError as DRFValidationError
 from rest_framework.response import Response
 from rest_framework.views import APIView
 from django.db import transaction
@@ -18,7 +19,6 @@ from .utils import (
     broadcast_message,
     broadcast_room_changed,
     get_message_with_relations,
-    broadcast_deleted_message,
     soft_delete_messages_for_everyone,
     mark_room_read,
     broadcast_receipts,
@@ -326,7 +326,7 @@ class ChatRoomInfoAPIView(APIView):
             changed_fields.append("photo")
         elif request.FILES.get("photo"):
             photo = request.FILES["photo"]
-            if not str(getattr(photo, "content_type", "")).lower().startswith("image/"):
+            if not _is_real_image(photo):
                 return Response({"photo": ["Upload an image file."]}, status=status.HTTP_400_BAD_REQUEST)
             if getattr(photo, "size", 0) > 5 * 1024 * 1024:
                 return Response({"photo": ["Group photos must be 5 MB or smaller."]}, status=status.HTTP_400_BAD_REQUEST)
@@ -465,6 +465,12 @@ class ChatRoomListAPIView(generics.ListAPIView):
         context["last_messages"] = last_messages
         context["starred_ids"] = starred_ids
         context["last_reactions"] = last_reaction_previews(request.user, rooms, context)
+        # One serializer pass for all last messages (DRF builds the fields
+        # once for a list instead of once per chat): the chat list's main cost.
+        ordered = list(last_messages.values())
+        context["last_messages_data"] = dict(
+            zip((message.id for message in ordered), MessageSerializer(ordered, many=True, context=context).data, strict=True)
+        )
         serializer = self.get_serializer_class()(rooms, many=True, context=context)
         return Response(serializer.data)
 
@@ -544,7 +550,7 @@ class ChatRoomDetailAPIView(generics.RetrieveAPIView):
                 .values_list("message_id", flat=True)
             )
         return context
-    
+
 
 class MessageListAPIView(generics.ListAPIView):
     """
@@ -599,31 +605,42 @@ class MessageListAPIView(generics.ListAPIView):
 
     def list(self, request, *args, **kwargs):
         """
-        Windowed (never the whole history in one response):
-        ``?limit=50`` returns the newest 50 messages,
-        ``?before=<message_id>&limit=50`` returns the 50 messages older than
-        that message. Results are always ordered oldest -> newest.
+        Cursor (keyset) pagination, never OFFSET, so loading older history
+        costs the same on page 1 and page 500 (index: room, -created_at, -id):
+
+        * ``?limit=50``: the newest 50 messages;
+        * ``?cursor=<X-Next-Cursor>&limit=50``: the 50 before that page;
+        * ``?before=<message_id>``: same, starting from a message id (older apps).
+
+        Results are ordered oldest -> newest. Headers: ``X-Has-More`` (older
+        messages exist) and ``X-Next-Cursor`` (pass it to get them).
         """
         require_room_member(request.user, self.kwargs["room_id"])
         queryset = self.get_queryset()
         limit = request.query_params.get("limit")
+        anchor = decode_message_cursor(request.query_params.get("cursor"))
         before = request.query_params.get("before")
-        if before and str(before).isdigit():
-            anchor = queryset.filter(pk=int(before)).values("created_at", "id").first()
-            if anchor:
-                queryset = queryset.filter(
-                    Q(created_at__lt=anchor["created_at"])
-                    | Q(created_at=anchor["created_at"], id__lt=anchor["id"])
-                )
+        if anchor is None and before and str(before).isdigit():
+            anchor = queryset.filter(pk=int(before)).values_list("created_at", "id").first()
+        if anchor:
+            created_at, message_id = anchor
+            queryset = queryset.filter(
+                Q(created_at__lt=created_at) | Q(created_at=created_at, id__lt=message_id)
+            )
         # Always bounded: ?limit= (1-200), default and maximum 200 per request.
         size = max(1, min(200, int(limit))) if limit and str(limit).isdigit() else 200
-        newest = list(with_message_relations(queryset.order_by("-created_at", "-id")[:size]))
+        newest = list(with_message_relations(queryset.order_by("-created_at", "-id")[: size + 1]))
+        has_more = len(newest) > size
+        newest = newest[:size]
         messages = list(reversed(newest))
         ids = [message.id for message in messages]
         context = self.get_serializer_context()
         context["starred_ids"] = starred_ids_for(request.user, ids)
         serializer = self.get_serializer_class()(messages, many=True, context=context)
-        return Response(serializer.data)
+        headers = {"X-Has-More": "true" if has_more else "false"}
+        if has_more and messages:
+            headers["X-Next-Cursor"] = encode_message_cursor(messages[0])
+        return Response(serializer.data, headers=headers)
 
 class SearchMessagesAPIView(APIView):
     """
@@ -705,11 +722,43 @@ class SearchMessagesAPIView(APIView):
         )
 
         return Response(serializer.data)
-    
+
 
 # Upper bounds for list responses that are not paginated.
 SEARCH_RESULTS_MAX = 100  # newest matches in one chat
 STARRED_MAX = 500  # newest starred messages
+
+
+def encode_message_cursor(message):
+    """Opaque cursor for "messages older than this one": its (created_at, id)."""
+    import base64
+
+    raw = f"{message.created_at.isoformat()}|{message.id}".encode()
+    return base64.urlsafe_b64encode(raw).decode().rstrip("=")
+
+
+def decode_message_cursor(value):
+    import base64
+    from datetime import datetime
+
+    if not value:
+        return None
+    try:
+        raw = base64.urlsafe_b64decode(value + "=" * (-len(value) % 4)).decode()
+        created_at, message_id = raw.rsplit("|", 1)
+        return datetime.fromisoformat(created_at), int(message_id)
+    except (ValueError, UnicodeDecodeError):
+        return None
+
+
+def _is_real_image(upload):
+    from .media import IMAGE, validate_upload
+
+    try:
+        validate_upload(upload, IMAGE)
+    except DRFValidationError:
+        return False
+    return True
 
 def guard_body_ids(request, room_key="room", message_key="message"):
     """
@@ -837,7 +886,7 @@ class SendMessageAPIView(generics.CreateAPIView):
             },
             status=status.HTTP_201_CREATED,
         )
-    
+
 
 
 class UploadMessageAPIView(APIView):
@@ -934,7 +983,7 @@ class UploadMessageAPIView(APIView):
             },
             status=status.HTTP_201_CREATED,
         )
-    
+
 
 class UploadVoiceAPIView(APIView):
     """
@@ -990,7 +1039,7 @@ class UploadVoiceAPIView(APIView):
                 },
                 status=status.HTTP_403_FORBIDDEN,
             )
-        
+
         if not room.participants.filter(
             user=request.user,
         ).exists():
@@ -1000,7 +1049,7 @@ class UploadVoiceAPIView(APIView):
                 },
                 status=status.HTTP_403_FORBIDDEN,
             )
-        
+
         audio = request.FILES.get("audio")
 
         if not audio:
@@ -1015,13 +1064,17 @@ class UploadVoiceAPIView(APIView):
                 {"detail": "Voice messages must be 25 MB or smaller."},
                 status=status.HTTP_400_BAD_REQUEST,
             )
-        content_type = str(getattr(audio, "content_type", "") or "").lower()
-        if content_type and not content_type.startswith("audio/"):
+        from .media import AUDIO, VIDEO, validate_upload
+
+        try:
+            # Recorded voice notes are audio-only WebM/Ogg/MP4 containers.
+            validate_upload(audio, (AUDIO, VIDEO))
+        except DRFValidationError:
             return Response(
                 {"detail": "Upload an audio file for a voice message."},
                 status=status.HTTP_400_BAD_REQUEST,
             )
-        
+
         try:
             duration = int(
                 request.data.get(
@@ -1068,33 +1121,35 @@ class UploadVoiceAPIView(APIView):
         from apps.status.replies import status_ref_for
 
         status_ref = status_ref_for(request, room)
+        from .idempotency import clean_client_id, create_once
 
-        with transaction.atomic():
+        client_message_id = clean_client_id(request.data.get("client_message_id"))
 
-            message = Message.objects.create(
-                room=room,
-                sender=request.user,
-                message_type=MessageType.VOICE,
-                content="",
-                is_view_once=view_once,
-                status_ref=status_ref,
-            )
+        def create():
+            with transaction.atomic():
+                created = Message.objects.create(
+                    room=room,
+                    sender=request.user,
+                    message_type=MessageType.VOICE,
+                    content="",
+                    is_view_once=view_once,
+                    status_ref=status_ref,
+                    client_message_id=client_message_id,
+                )
+                VoiceNote.objects.create(
+                    message=created,
+                    audio=audio,
+                    duration=duration,
+                    waveform=waveform,
+                )
+            return created
 
-            VoiceNote.objects.create(
-                message=message,
-                audio=audio,
-                duration=duration,
-                waveform=waveform,
-            )
-
-            message = get_message_with_relations(
-                message.id,
-            )
-
-            broadcast_message(
-                message,
-                request,
-            )
+        # Idempotent: a retried upload with the same client id is not stored twice.
+        message = create_once(room.pk, request.user, client_message_id, create)
+        duplicate = getattr(message, "_was_duplicate", False)
+        message = get_message_with_relations(message.id)
+        if not duplicate:
+            broadcast_message(message, request)
 
         serializer = MessageSerializer(
             message,
@@ -1105,7 +1160,7 @@ class UploadVoiceAPIView(APIView):
 
         return Response(
             serializer.data,
-            status=status.HTTP_201_CREATED,
+            status=status.HTTP_200_OK if duplicate else status.HTTP_201_CREATED,
         )
 
 
@@ -1192,7 +1247,7 @@ class ForwardMessageAPIView(APIView):
             },
             status=status.HTTP_201_CREATED,
         )
-    
+
 
 class ReactMessageAPIView(APIView):
     """
@@ -1322,7 +1377,7 @@ class StarMessageAPIView(APIView):
         IsAuthenticated,
     ]
 
-    
+
     @extend_schema(
         summary="Star Message",
         request = StarMessageSerializer,
@@ -1374,7 +1429,7 @@ class StarMessageAPIView(APIView):
             },
             status=status.HTTP_200_OK,
         )
-    
+
 class StarredMessagesAPIView(APIView):
     """
     Return all starred messages
@@ -1431,7 +1486,7 @@ class StarredMessagesAPIView(APIView):
         return Response(
             serializer.data,
         )
-    
+
 
 class MuteChatAPIView(APIView):
     """
@@ -1528,7 +1583,7 @@ class MuteChatAPIView(APIView):
                 "muted_until": participant.muted_until,
             }
         )
-    
+
 
 class ArchiveChatAPIView(APIView):
     """
@@ -1719,7 +1774,7 @@ class CreatePrivateChatAPIView(APIView):
             ).data,
             status=status.HTTP_201_CREATED,
         )
-    
+
 
 class CreateGroupChatAPIView(APIView,):
     """
@@ -1760,7 +1815,7 @@ class CreateGroupChatAPIView(APIView,):
 
         photo = request.FILES.get("photo")
         if photo is not None:
-            if not str(getattr(photo, "content_type", "")).lower().startswith("image/"):
+            if not _is_real_image(photo):
                 return Response({"photo": ["Upload an image file."]}, status=status.HTTP_400_BAD_REQUEST)
             if getattr(photo, "size", 0) > 5 * 1024 * 1024:
                 return Response({"photo": ["Group photos must be 5 MB or smaller."]}, status=status.HTTP_400_BAD_REQUEST)
@@ -1960,7 +2015,7 @@ class DeleteMessageAPIView(APIView):
             {"message": "Message deleted for everyone successfully.", "message_id": message.id},
             status=status.HTTP_200_OK,
         )
-    
+
 
 class DeleteForMeAPIView(APIView):
     """
@@ -2014,7 +2069,7 @@ class DeleteForMeAPIView(APIView):
             },
             status=status.HTTP_200_OK,
         )
-    
+
 
 class DeleteChatAPIView(APIView):
     """Clear a conversation for the authenticated participant only."""
@@ -2205,7 +2260,7 @@ class BlockUserAPIView(APIView):
                 blocked.blocked_user.id,
             }
         )
-    
+
 
 class UnblockUserAPIView(APIView):
 
@@ -2249,7 +2304,7 @@ class UnblockUserAPIView(APIView):
                 "User unblocked successfully.",
             }
         )
-    
+
 
 class BlockedUsersAPIView(APIView):
 
@@ -2273,7 +2328,7 @@ class BlockedUsersAPIView(APIView):
         self,
         request,
     ):
-    
+
 
         blocked = BlockedUser.objects.filter(
             blocked_by=request.user,
@@ -2291,7 +2346,7 @@ class BlockedUsersAPIView(APIView):
         ]
 
         return Response(data)
-    
+
 
 
 class AddParticipantAPIView(APIView):
@@ -2463,7 +2518,7 @@ class RemoveParticipantAPIView(APIView):
                 },
                 status=status.HTTP_404_NOT_FOUND,
             )
-        
+
         if participant.is_admin:
 
             remaining_admins = (
@@ -2504,7 +2559,7 @@ class RemoveParticipantAPIView(APIView):
             },
             status=status.HTTP_200_OK,
         )
-    
+
 
 class LeaveGroupAPIView(APIView):
     """
@@ -2549,7 +2604,7 @@ class LeaveGroupAPIView(APIView):
                 },
                 status=status.HTTP_404_NOT_FOUND,
             )
-        
+
         if participant.is_admin:
 
             remaining_admins = (
@@ -2770,6 +2825,7 @@ def shared_media_payload(base, kind):
             "message_id": attachment.message_id,
             "room_id": attachment.message.room_id,
             "file": attachment.file.url if attachment.file else None,
+            "thumbnail": attachment.thumbnail.url if attachment.thumbnail else None,
             "file_name": attachment.file_name,
             "file_size": attachment.file_size,
             "mime_type": attachment.mime_type,

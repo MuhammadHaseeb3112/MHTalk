@@ -92,6 +92,12 @@ class RecentStickersAPIView(APIView):
 
     @extend_schema(summary="Recent stickers", tags=["Chat"])
     def get(self, request):
+        from .caching import cached_recent
+
+        return Response(cached_recent("recent-stickers", request.user.id, lambda: self.build(request.user)))
+
+    @staticmethod
+    def build(user):
         from .choices import MessageType
         from .models import Attachment
 
@@ -99,9 +105,9 @@ class RecentStickersAPIView(APIView):
             Attachment.objects.filter(
                 message__message_type=MessageType.STICKER,
                 message__is_deleted=False,
-                message__room__participants__user=request.user,
+                message__room__participants__user=user,
             )
-            .exclude(message__deleted_for_users__user=request.user)
+            .exclude(message__deleted_for_users__user=user)
             .order_by("-message__created_at")
             .values_list("file", "file_size", "file_name")[:200]
         )
@@ -115,7 +121,7 @@ class RecentStickersAPIView(APIView):
             items.append(file if file.startswith("http") else settings.MEDIA_URL + file)
             if len(items) >= 40:
                 break
-        return Response({"results": items})
+        return {"results": items}
 
 
 GIF_PREFIX = "__MHTALK_GIF__:"
@@ -131,6 +137,12 @@ class RecentGifsAPIView(APIView):
 
     @extend_schema(summary="Recent GIFs", tags=["Chat"])
     def get(self, request):
+        from .caching import cached_recent
+
+        return Response(cached_recent("recent-gifs", request.user.id, lambda: self.build(request.user)))
+
+    @staticmethod
+    def build(user):
         import json
 
         from .models import Message
@@ -139,9 +151,9 @@ class RecentGifsAPIView(APIView):
             Message.objects.filter(
                 content__startswith=GIF_PREFIX,
                 is_deleted=False,
-                room__participants__user=request.user,
+                room__participants__user=user,
             )
-            .exclude(deleted_for_users__user=request.user)
+            .exclude(deleted_for_users__user=user)
             .order_by("-created_at")
             .values_list("content", flat=True)[:200]
         )
@@ -169,4 +181,4 @@ class RecentGifsAPIView(APIView):
             )
             if len(items) >= 24:
                 break
-        return Response({"results": items})
+        return {"results": items}

@@ -72,7 +72,7 @@ class JWTAuthMiddleware(BaseMiddleware):
 
         except Exception:
             return AnonymousUser()
-        
+
 
 def JWTAuthMiddlewareStack(inner):
     """

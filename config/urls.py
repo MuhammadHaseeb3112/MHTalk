@@ -9,9 +9,12 @@ from drf_spectacular.views import (
 )
 
 from .health import health
+from .monitoring import monitoring_config, sentry_tunnel
 
 urlpatterns = [
     path("api/health/", health, name="health"),
+    path("api/monitoring/errors/", sentry_tunnel, name="sentry-tunnel"),
+    path("api/monitoring/config/", monitoring_config, name="monitoring-config"),
 ]
 
 # Django admin: a secret path from ADMIN_URL (empty = admin switched off).
@@ -91,3 +94,10 @@ if settings.DEBUG or getattr(settings, "MHTALK_SERVE_MEDIA", False):
         ),
     ]
 
+
+
+# django-debug-toolbar: development only (config/settings/development.py).
+if getattr(settings, "DEBUG_TOOLBAR_ENABLED", False):
+    from debug_toolbar.toolbar import debug_toolbar_urls
+
+    urlpatterns += debug_toolbar_urls()

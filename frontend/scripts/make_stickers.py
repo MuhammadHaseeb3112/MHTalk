@@ -103,7 +103,7 @@ def extras(kind):
     if kind == "heart":
         return '<path transform="translate(360 70) scale(2.1)" d="M24 44 C-8 22 4 0 24 14 C44 0 56 22 24 44Z" fill="#FF3B5C" stroke="#fff" stroke-width="3"/>'
     if kind == "steam":
-        return f'<path d="M90 140 q-20 -30 0 -60 q20 -30 0 -60" stroke="#ff6b5b" stroke-width="12" fill="none" stroke-linecap="round"/><path d="M422 140 q20 -30 0 -60 q-20 -30 0 -60" stroke="#ff6b5b" stroke-width="12" fill="none" stroke-linecap="round"/>'
+        return '<path d="M90 140 q-20 -30 0 -60 q20 -30 0 -60" stroke="#ff6b5b" stroke-width="12" fill="none" stroke-linecap="round"/><path d="M422 140 q20 -30 0 -60 q-20 -30 0 -60" stroke="#ff6b5b" stroke-width="12" fill="none" stroke-linecap="round"/>'
     if kind == "thumb":
         return (f'<g transform="translate(330 300) rotate(-8)"><rect x="0" y="40" width="110" height="96" rx="26" fill="#FFD39A" stroke="{INK}" stroke-width="8"/>'
                 f'<path d="M14 46 Q20 -36 62 -20 Q74 -8 66 40" fill="#FFD39A" stroke="{INK}" stroke-width="8" stroke-linejoin="round"/>'
@@ -125,7 +125,7 @@ def head(kind):
                 '<path d="M120 170 L128 90 L180 134Z" fill="#FF9FB0"/><path d="M392 170 L384 90 L332 134Z" fill="#FF9FB0"/>'
                 '<ellipse cx="256" cy="296" rx="200" ry="170" fill="url(#cat)"/>'
                 '<path d="M220 110 q36 -14 72 0 M210 140 q46 -12 92 0" stroke="#C96F1C" stroke-width="10" fill="none" stroke-linecap="round" opacity="0.6"/>'
-                f'<path d="M243 296 h26 l-13 14Z" fill="#FF6B7D"/>'
+                '<path d="M243 296 h26 l-13 14Z" fill="#FF6B7D"/>'
                 '<path d="M80 300 h-60 M84 326 h-58 M432 300 h60 M428 326 h58" stroke="#C96F1C" stroke-width="7" stroke-linecap="round" opacity="0.7"/>')
     return ""
 

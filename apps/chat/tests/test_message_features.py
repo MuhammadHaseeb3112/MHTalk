@@ -42,7 +42,7 @@ from apps.chat.models import (
 from config.media_views import is_private_media_path, serve_media
 
 TEST_MEDIA = tempfile.mkdtemp(prefix="mhtalk-feature-media-")
-PNG = b"\x89PNG\r\n\x1a\n" + b"\x00" * 64
+from apps.chat.tests.files import PNG, WEBM  # noqa: E402  (real files: uploads are checked by content)
 
 
 def make_user(phone):
@@ -522,7 +522,7 @@ class ViewOnceTests(TestCase):
         request = RequestFactory().get("/media/" + name)
         for path in (name, "/" + name, "./" + name, "PRIVATE/" + name.split("/", 1)[1], name.replace("/", "%2F", 1), "private\\" + name.split("/", 1)[1]):
             self.assertTrue(is_private_media_path(path), path)
-            with self.assertRaises(Exception):
+            with self.assertRaises(Exception):  # noqa: B017 (Http404 or SuspiciousFileOperation)
                 serve_media(request, path, document_root=TEST_MEDIA)
         self.assertFalse(is_private_media_path("chat/attachments/a.png"))
 
@@ -546,7 +546,7 @@ class ViewOnceTests(TestCase):
                 "duration": 3,
                 "waveform": "[10, 40, 80]",
                 "view_once": "true",
-                "audio": SimpleUploadedFile("voice.webm", b"\x1aE\xdf\xa3voice-bytes", content_type="audio/webm"),
+                "audio": SimpleUploadedFile("voice.webm", WEBM, content_type="audio/webm"),
             },
             format="multipart",
         )
@@ -562,7 +562,7 @@ class ViewOnceTests(TestCase):
         with self.captureOnCommitCallbacks(execute=True):
             opened = self.bob_client.get(url)
         self.assertEqual(opened.status_code, 200)
-        self.assertEqual(b"".join(opened.streaming_content), b"\x1aE\xdf\xa3voice-bytes")
+        self.assertEqual(b"".join(opened.streaming_content), WEBM)
         self.assertTrue(opened["Content-Type"].startswith("audio/"))
         self.assertEqual(self.bob_client.get(url).status_code, 410)
         path = note.audio.path
@@ -572,7 +572,7 @@ class ViewOnceTests(TestCase):
     def test_normal_voice_message_keeps_public_url(self):
         response = self.alice_client.post(
             "/api/chat/messages/voice/",
-            {"room": self.room.id, "duration": 2, "audio": SimpleUploadedFile("v.webm", b"abc", content_type="audio/webm")},
+            {"room": self.room.id, "duration": 2, "audio": SimpleUploadedFile("v.webm", WEBM, content_type="audio/webm")},
             format="multipart",
         )
         self.assertEqual(response.status_code, 201, response.content)

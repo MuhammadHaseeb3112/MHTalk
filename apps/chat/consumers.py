@@ -11,7 +11,6 @@ from apps.accounts.privacy import mask_receipt_results, presence_for_viewer, pre
 from .choices import MessageType, RoomType
 from .models import ChatRoom, Participant, Message, Reaction, Attachment, VoiceNote, BlockedUser, MessageReceipt
 from .permissions import send_message_error
-from .serializers import MessageSerializer
 from .utils import (
     blocked_user_ids,
     broadcast_message as broadcast_message_everywhere,
@@ -20,7 +19,7 @@ from .utils import (
     sender_has_blocked_peer,
 )
 
- 
+
 
 
 UNAUTHORIZED = 4001
@@ -162,7 +161,7 @@ class ChatConsumer(AsyncWebsocketConsumer):
             )
 
             return
-        
+
         if data.get("type") == "delivered":
 
             message_id = self.parse_positive_id(data.get("message_id"))
@@ -178,7 +177,7 @@ class ChatConsumer(AsyncWebsocketConsumer):
                 await self.broadcast_delivered(message_id, updated["sender_id"], updated)
 
             return
-        
+
         if data.get("type") == "read":
 
             message_id = self.parse_positive_id(data.get("message_id"))
@@ -196,7 +195,7 @@ class ChatConsumer(AsyncWebsocketConsumer):
                 await self.broadcast_read(message_id, updated["sender_id"], updated)
 
             return
-        
+
 
         if data.get("type") == "edit":
 
@@ -207,7 +206,7 @@ class ChatConsumer(AsyncWebsocketConsumer):
                     "A valid positive message_id is required."
                 )
                 return
-            
+
             content = data.get(
                 "content",
                 "",
@@ -280,7 +279,7 @@ class ChatConsumer(AsyncWebsocketConsumer):
             # soft_delete_messages_for_everyone already broadcast the deletion.
 
             return
-        
+
         if data.get("type") == "reaction":
 
             message_id = self.parse_positive_id(data.get("message_id"))
@@ -329,7 +328,7 @@ class ChatConsumer(AsyncWebsocketConsumer):
             await self.announce_room_activity("reaction")
 
             return
-        
+
 
         if data.get("type") == "pin":
 
@@ -371,7 +370,7 @@ class ChatConsumer(AsyncWebsocketConsumer):
             )
 
             return
-        
+
 
 
         if data.get("type") == "forward":
@@ -383,7 +382,7 @@ class ChatConsumer(AsyncWebsocketConsumer):
                     "A valid positive message_id is required."
                 )
                 return
-            
+
 
             denied = await self.send_denied_reason()
             if denied:
@@ -477,7 +476,7 @@ class ChatConsumer(AsyncWebsocketConsumer):
                 )
             )
             return
-        
+
         reply_to_raw = data.get("reply_to")
         reply_to = None
 
@@ -501,7 +500,7 @@ class ChatConsumer(AsyncWebsocketConsumer):
                     )
                 )
                 return
-            
+
 
         denied = await self.send_denied_reason()
         if denied:
@@ -529,6 +528,7 @@ class ChatConsumer(AsyncWebsocketConsumer):
                 message_type=message_type,
                 reply_to=reply_to,
                 mentions=data.get("mentions"),
+                client_message_id=data.get("client_message_id"),
             )
         except ValidationError as error:
             detail = error.detail
@@ -539,10 +539,16 @@ class ChatConsumer(AsyncWebsocketConsumer):
             await self.send_error(str(detail))
             return
 
+        if getattr(message, "_was_duplicate", False):
+            # Re-sent after a reconnect: everyone already has it. Confirm to
+            # the sender only, so its "sending" copy is settled.
+            await self.send_duplicate_ack(message)
+            return
+
         await self.broadcast_message(
             message,
         )
-        
+
 
     async def chat_message(
         self,
@@ -561,6 +567,16 @@ class ChatConsumer(AsyncWebsocketConsumer):
             )
         )
 
+
+    async def send_duplicate_ack(self, message):
+        payload = await self.serialize_for_sender(message)
+        await self.send(text_data=json.dumps({"type": "message", "message": payload}, default=str))
+
+    @database_sync_to_async
+    def serialize_for_sender(self, message):
+        from .serializers import MessageSerializer
+
+        return MessageSerializer(message, context={"viewer": self.user}).data
 
     async def broadcast_message(
     self,
@@ -912,7 +928,7 @@ class ChatConsumer(AsyncWebsocketConsumer):
             )
         )
 
-    
+
     async def message_deleted(
         self,
         event: dict,
@@ -953,7 +969,7 @@ class ChatConsumer(AsyncWebsocketConsumer):
             )
         )
 
-    
+
     async def message_patch(self, event: dict) -> None:
         """Partial message update (poll votes, view once opened...)."""
         await self.send(
@@ -993,8 +1009,12 @@ class ChatConsumer(AsyncWebsocketConsumer):
         message_type,
         reply_to,
         mentions=None,
+        client_message_id="",
     ):
+        from django.db import transaction
+
         from .features import save_mentions, validate_mentions
+        from .idempotency import clean_client_id, create_once
         from .link_preview import extract_first_url, get_link_preview
 
         room = ChatRoom.objects.only(
@@ -1014,22 +1034,32 @@ class ChatConsumer(AsyncWebsocketConsumer):
                 is_deleted=False,
             ).first()
 
-        message = Message.objects.create(
-            room=room,
-            sender=self.user,
-            content=content,
-            message_type=message_type,
-            reply_to=reply_message,
-            # Only a cached preview here: never block the socket on the network.
-            link_preview=(
-                get_link_preview(extract_first_url(content), use_network=False)
-                if message_type == MessageType.TEXT
-                else None
-            ),
-        )
-        save_mentions(message, mention_ids)
+        client_message_id = clean_client_id(client_message_id)
 
-        return (
+        def create():
+            with transaction.atomic():
+                created = Message.objects.create(
+                    room=room,
+                    sender=self.user,
+                    content=content,
+                    message_type=message_type,
+                    reply_to=reply_message,
+                    client_message_id=client_message_id,
+                    # Only a cached preview here: never block the socket on the network.
+                    link_preview=(
+                        get_link_preview(extract_first_url(content), use_network=False)
+                        if message_type == MessageType.TEXT
+                        else None
+                    ),
+                )
+                save_mentions(created, mention_ids)
+            return created
+
+        # A frame re-sent after a reconnect (same client id) is not stored twice.
+        message = create_once(room.pk, self.user, client_message_id, create)
+        duplicate = getattr(message, "_was_duplicate", False)
+
+        stored = (
             Message.objects
             .select_related(
                 "sender",
@@ -1050,7 +1080,9 @@ class ChatConsumer(AsyncWebsocketConsumer):
                 pk=message.pk,
             )
         )
-                
+        stored._was_duplicate = duplicate
+        return stored
+
     @database_sync_to_async
     def reply_message_exists(
         self,
@@ -1066,7 +1098,7 @@ class ChatConsumer(AsyncWebsocketConsumer):
             room_id=self.room_id,
             is_deleted=False,
         ).exists()
-    
+
 
     @database_sync_to_async
     def save_reaction(
@@ -1130,7 +1162,7 @@ class ChatConsumer(AsyncWebsocketConsumer):
         )
 
         return updated
-    
+
 
     @database_sync_to_async
     def forward_message(
@@ -1225,7 +1257,7 @@ class ChatConsumer(AsyncWebsocketConsumer):
                 pk=message.pk,
             )
         )
-    
+
 
     @database_sync_to_async
     def mark_message_delivered(
@@ -1243,9 +1275,9 @@ class ChatConsumer(AsyncWebsocketConsumer):
         if result:
             result["sender_id"] = message.sender_id
         return result
-    
-        
-    
+
+
+
     @database_sync_to_async
     def mark_message_read(
         self,
@@ -1434,7 +1466,7 @@ class ChatConsumer(AsyncWebsocketConsumer):
             is_active=True,
         ).exists()
 
-    
+
 
 class ChatInboxConsumer(AsyncWebsocketConsumer):
     """

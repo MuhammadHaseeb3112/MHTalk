@@ -1,8 +1,6 @@
 import json
 import uuid
 
-from asgiref.sync import async_to_sync
-from channels.layers import get_channel_layer
 from django.db import transaction
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
@@ -140,7 +138,7 @@ class UploadStatusAPIView(APIView):
                 status=status.HTTP_201_CREATED,
             )
 
-    
+
 
 class MyStatusAPIView(generics.ListAPIView):
     """
@@ -179,7 +177,7 @@ class MyStatusAPIView(generics.ListAPIView):
                 "-created_at",
             )
         )
-    
+
 
 class ContactsStatusAPIView(APIView):
     """
@@ -193,7 +191,7 @@ class ContactsStatusAPIView(APIView):
         responses={200: ContactStatusSerializer(many=True)},
         tags=["Status"],
     )
-    
+
     def can_view_status(self, status_obj, user, contact_ids, saved_me_ids=None, chat_partner_ids=None):
         # The owner's statuses are handled by MyStatusAPIView.
         if status_obj.user_id == user.id:
@@ -247,7 +245,7 @@ class ContactsStatusAPIView(APIView):
 
 
     def get(self, request):
-        
+
         contact_ids = set(
             Contact.objects.filter(owner=request.user).values_list("contact_user_id", flat=True)
         )
@@ -310,7 +308,7 @@ class ContactsStatusAPIView(APIView):
 
         return Response(serializer.data)
 
-    
+
 
 class ViewStatusAPIView(APIView):
     """
@@ -343,7 +341,7 @@ class ViewStatusAPIView(APIView):
             expires_at__gt=timezone.now(),
         )
 
-        
+
         if status_obj.user_id == request.user.id:
             return Response(
                 {"detail": "You cannot view your own status."},
@@ -374,7 +372,7 @@ class ViewStatusAPIView(APIView):
             status=status.HTTP_200_OK,
         )
 
-    
+
 class StatusReactionAPIView(APIView):
     """React to a visible status and post that reaction into the owner's DM."""
     permission_classes = (permissions.IsAuthenticated,)
@@ -524,7 +522,7 @@ class DeleteStatusAPIView(APIView):
             },
             status=status.HTTP_200_OK,
         )
-    
+
 
 
 class UpdateStatusPrivacyAPIView(APIView):

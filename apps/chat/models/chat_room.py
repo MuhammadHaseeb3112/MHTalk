@@ -2,11 +2,12 @@ from django.db import models
 
 # Create your models here.
 from django.conf import settings
-from django.db import models
 
 
 from apps.chat.choices import RoomType
 
+
+from apps.chat.upload_paths import UniquePath
 
 class ChatRoom(models.Model):
     """
@@ -46,7 +47,7 @@ class ChatRoom(models.Model):
     )
 
     photo = models.ImageField(
-        upload_to="chat_rooms/",
+        upload_to=UniquePath("chat_rooms"),
         blank=True,
         null=True,
     )

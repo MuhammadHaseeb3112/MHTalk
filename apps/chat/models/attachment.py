@@ -19,7 +19,14 @@ def attachment_upload_to(instance, filename):
     if message is not None and message.is_view_once:
         extension = os.path.splitext(filename)[1].lower()[:10]
         return f"{PRIVATE_MEDIA_DIR}/view_once/{uuid.uuid4().hex}{extension}"
-    return f"chat/attachments/{filename}"
+    # A fresh folder per file: the URL never points at different content, so
+    # browsers and the proxy may cache it forever ("immutable"), and the
+    # original file name is kept for downloads.
+    return f"chat/attachments/{uuid.uuid4().hex}/{filename}"
+
+
+def thumbnail_upload_to(instance, filename):
+    return f"chat/thumbs/{uuid.uuid4().hex}.webp"
 
 
 class Attachment(models.Model):
@@ -61,6 +68,11 @@ class Attachment(models.Model):
     uploaded_at = models.DateTimeField(
         auto_now_add=True,
     )
+
+    # Small WebP preview (photos and videos), made in the background by the
+    # scheduler (``manage.py scheduler`` -> apps/chat/thumbnails.py).
+    thumbnail = models.FileField(upload_to=thumbnail_upload_to, blank=True, default="")
+    thumbnail_failed = models.BooleanField(default=False)
 
     class Meta:
         db_table = "attachments"

@@ -63,11 +63,11 @@ export default function SharedMedia({ roomId, tab: initialTab = "media" }) {
               <button key={item.id} type="button" className="media-thumb" onClick={() => setViewer(index)}>
                 {item.mime_type?.startsWith("video/") ? (
                   <>
-                    <video src={`${mediaUrl(item.file)}#t=0.1`} muted preload="metadata" />
+                    {item.thumbnail ? <img src={mediaUrl(item.thumbnail)} alt="" loading="lazy" /> : <video src={`${mediaUrl(item.file)}#t=0.1`} muted preload="metadata" />}
                     <span className="media-thumb__play"><Play size={16} fill="currentColor" /></span>
                   </>
                 ) : (
-                  <img src={mediaUrl(item.file)} alt="" loading="lazy" />
+                  <img src={mediaUrl(item.thumbnail || item.file)} alt="" loading="lazy" />
                 )}
               </button>
             ))}

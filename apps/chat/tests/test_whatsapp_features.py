@@ -11,10 +11,11 @@ from django.test import TestCase, override_settings
 from django.utils import timezone
 from rest_framework.test import APIClient
 
+from apps.chat.tests.files import PNG
 from apps.accounts.models import Contact, User
 from apps.calls.choices import CallStatus
 from apps.calls.models import Call, CallParticipant
-from apps.chat.choices import MessageType, RoomType
+from apps.chat.choices import RoomType
 from apps.chat.models import ChatRoom, Message, MessageReceipt, Participant
 
 
@@ -146,7 +147,7 @@ class MessageRuleTests(TestCase):
         bad = self.client.post("/api/chat/messages/upload/", {"room": self.room.id, "message_type": "DOCUMENT", "file": script}, format="multipart")
         self.assertEqual(bad.status_code, 400)
 
-        image = SimpleUploadedFile("photo.png", b"\x89PNG\r\n\x1a\nimage-bytes", content_type="image/png")
+        image = SimpleUploadedFile("photo.png", PNG, content_type="image/png")
         ok = self.client.post("/api/chat/messages/upload/", {"room": self.room.id, "message_type": "IMAGE", "file": image, "content": "caption"}, format="multipart")
         self.assertEqual(ok.status_code, 201, ok.data)
 

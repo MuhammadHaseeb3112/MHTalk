@@ -13,9 +13,10 @@
 		# Defaults for the React app ("?" = only when the response has none, so
 		# Django's own stricter policy on /api and the /media policy below win).
 		# No inline or eval'd scripts. connect-src: this site's API + its
-		# WebSockets, and GIPHY (GIF picker). Calls use WebRTC/TURN, which CSP
+		# WebSockets, and GIPHY (GIF picker); {$MEDIA_ORIGIN} adds the object
+		# storage host only when uploads live there (empty otherwise). Calls use WebRTC/TURN, which CSP
 		# does not govern; the TURN server list comes from /api/calls/ice-servers/.
-		?Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; media-src 'self' data: blob: https://*.giphy.com; font-src 'self' data:; connect-src 'self' wss://{host} https://*.giphy.com; worker-src 'self'; manifest-src 'self'; frame-src 'none'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'"
+		?Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; media-src 'self' data: blob: https://*.giphy.com {$MEDIA_ORIGIN}; font-src 'self' data:; connect-src 'self' wss://{host} https://*.giphy.com {$MEDIA_ORIGIN}; worker-src 'self'; manifest-src 'self'; frame-src 'none'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'"
 		?X-Frame-Options DENY
 	}
 
@@ -27,6 +28,18 @@
 	handle @backend {
 		reverse_proxy web:8000 {
 			flush_interval -1
+			# One ID per request, echoed by Django in X-Request-ID and in its logs.
+			header_up X-Request-ID {http.request.uuid}
+			transport http {
+				dial_timeout 5s
+				# Idle upstream connections are reused for 60 s (uvicorn keeps
+				# them 75 s, so Caddy always closes first).
+				keepalive 60s
+				keepalive_idle_conns 64
+				# A slow API answer fails after 60 s instead of hanging;
+				# WebSockets are not affected once upgraded.
+				response_header_timeout 60s
+			}
 		}
 	}
 
@@ -40,6 +53,11 @@
 		respond @private "Not found" 404
 		root * /media
 		header Cache-Control "private, max-age=86400"
+		# New uploads live in a random folder each (chat/attachments/<32 hex>/name,
+		# thumbnails, voice, status, photos): that URL never changes content,
+		# so the browser keeps it for a year without asking again.
+		@unique path_regexp unique ^/(chat/(attachments|voice)/[0-9a-f]+/|chat/thumbs/[0-9a-f]+\.webp$|(status|status/thumbs|profiles|chat_rooms)/[0-9a-f]+/)
+		header @unique Cache-Control "private, max-age=31536000, immutable"
 		# An uploaded file that a browser could run as a page (HTML, SVG, XML)
 		# is sandboxed and downloaded, so it can never execute script on this
 		# origin. Photos, videos, voice notes and PDFs are unaffected.
@@ -62,10 +80,20 @@
 	# React app (single-page): unknown paths fall back to index.html.
 	handle {
 		root * /srv
+		# Vite's hashed bundles never change under the same name: cache forever.
 		@assets path /assets/*
 		header @assets Cache-Control "public, max-age=31536000, immutable"
+		# Stickers, icons and fonts: a week.
+		@public path /stickers/* /*.png /*.svg /*.ico /*.woff2
+		header @public Cache-Control "public, max-age=604800"
+		# index.html must be re-checked so a deploy is picked up at once.
+		@html path / /index.html
+		header @html Cache-Control "no-cache"
 		try_files {path} /index.html
-		file_server
+		file_server {
+			# Pre-compressed copies (built by Dockerfile.frontend) when present.
+			precompressed br gzip
+		}
 	}
 
 	request_body {

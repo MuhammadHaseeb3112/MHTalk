@@ -286,7 +286,7 @@ urlpatterns = [
     # Participants
     # ==========================
 
-    
+
     path(
         "rooms/<int:room_id>/participants/",
         AddParticipantAPIView.as_view(),

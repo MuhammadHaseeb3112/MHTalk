@@ -27,6 +27,13 @@ DATABASES = {
     }
 }
 
+# CI also runs the whole suite on real PostgreSQL (indexes, constraints,
+# trigram search): TEST_DATABASE_URL=postgres://user:pass@host:5432/db
+if os.environ.get("TEST_DATABASE_URL"):
+    from .base import _database_from_url
+
+    DATABASES = {"default": _database_from_url(os.environ["TEST_DATABASE_URL"])}
+
 CHANNEL_LAYERS = {
     "default": {
         "BACKEND": "channels.layers.InMemoryChannelLayer",
@@ -59,3 +66,12 @@ PASSWORD_HASHERS = [
 
 MEDIA_ROOT = BASE_DIR / "test_media"
 WHITENOISE_AUTOREFRESH = True  # no collectstatic in tests
+
+# Keep test output readable: the access log is checked in its own test.
+LOGGING["loggers"]["mhtalk.access"] = {"level": "WARNING"}  # noqa: F405
+
+# Pushes are sent one per message in tests (batching has its own test).
+MHTALK_PUSH_BATCH_SECONDS = 0
+
+# No network probes of TURN hosts in tests (TurnFallbackTests turns it on).
+MHTALK_TURN_PROBE = False
