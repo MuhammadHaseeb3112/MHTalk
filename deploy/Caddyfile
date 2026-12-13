@@ -165,7 +165,7 @@
 
 # StockPulse POS: a separate project on the same server. Its nginx container
 # joins the shared "edge" network as stockpulse-frontend.
-stockpulse-pos.duckdns.org {
+stockmind.anymobtech.com {
 	encode zstd gzip
 	header {
 		Strict-Transport-Security "max-age=31536000; includeSubDomains"
@@ -180,11 +180,22 @@ stockpulse-pos.duckdns.org {
 	reverse_proxy stockpulse-frontend:80
 }
 
-edumind.publicvm.com, www.edumind.publicvm.com {
+edumind.anymobtech.com {
 	encode zstd gzip
 	header {
 		Strict-Transport-Security "max-age=31536000; includeSubDomains"
 		-Server
 	}
 	reverse_proxy edumind-web:80
+}
+
+# Old addresses: send visitors to the new domains, keeping the path.
+stockpulse-pos.duckdns.org {
+	header Strict-Transport-Security "max-age=31536000; includeSubDomains"
+	redir https://stockmind.anymobtech.com{uri} permanent
+}
+
+edumind.publicvm.com, www.edumind.publicvm.com {
+	header Strict-Transport-Security "max-age=31536000; includeSubDomains"
+	redir https://edumind.anymobtech.com{uri} permanent
 }
