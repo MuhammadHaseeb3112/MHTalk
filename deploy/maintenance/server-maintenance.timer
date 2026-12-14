@@ -1,0 +1,10 @@
+[Unit]
+Description=Run safe nightly maintenance at 03:00 PKT (22:00 UTC)
+
+[Timer]
+OnCalendar=*-*-* 22:00:00 UTC
+# Don't catch up after downtime: a missed run must not reboot at a random time.
+Persistent=false
+
+[Install]
+WantedBy=timers.target
