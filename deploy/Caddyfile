@@ -192,6 +192,10 @@ stockmind.anymobtech.com {
 	}
 }
 
+stockmind-demo.anymobtech.com {
+	reverse_proxy stockmind-demo-frontend:80
+}
+
 edumind.anymobtech.com {
 	encode zstd gzip
 	header {
